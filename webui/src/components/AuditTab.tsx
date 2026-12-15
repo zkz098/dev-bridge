@@ -43,82 +43,141 @@ export function AuditTab(props: Props) {
   };
 
   return (
-    <div class="card">
-      <div class="between" style="margin-bottom: 10px;">
-        <h2>Audit Log ({filtered().length})</h2>
-        <div class="row">
-          <input
-            type="text"
-            style="width: 220px;"
-            value={filter()}
-            onInput={(e) => setFilter(e.currentTarget.value)}
-            placeholder="Filter tool, actor, summary..."
-          />
-          <button class="btn" onClick={props.onRefresh}>Refresh</button>
+    <div class="space-y-5 animate-view-enter">
+      <section class="v-card p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2">
+            <span class="i-ri-history-line text-base text-[var(--v-text-secondary)]" />
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">Audit Log</h2>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
+              {filtered().length}
+            </span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div class="relative flex-1 sm:w-64">
+              <span class="i-ri-search-line text-xs text-[var(--v-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                class="v-input pl-8 h-8 text-xs"
+                value={filter()}
+                onInput={(e) => setFilter(e.currentTarget.value)}
+                placeholder="Filter tool, actor, summary..."
+              />
+            </div>
+            <button type="button" class="v-btn" onClick={props.onRefresh}>
+              <span class="i-ri-refresh-line text-xs" />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
-      </div>
 
-      <Show when={banner()}>
-        {(b) => <div class={`banner ${b().kind}`}>{b().text}</div>}
-      </Show>
+        <Show when={banner()}>
+          {(b) => (
+            <div
+              class={`animate-toast-in rounded-xl border px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 ${
+                b().kind === "success"
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+              }`}
+            >
+              <span>{b().text}</span>
+              <button
+                type="button"
+                onClick={() => setBanner(null)}
+                class="opacity-70 hover:opacity-100 bg-transparent border-0 cursor-pointer"
+              >
+                <span class="i-ri-close-line text-sm" />
+              </button>
+            </div>
+          )}
+        </Show>
 
-      <Show
-        when={filtered().length > 0}
-        fallback={<p class="muted">No audit entries match.</p>}
-      >
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Actor</th>
-                <th>Tool</th>
-                <th>Summary</th>
-                <th>Outcome</th>
-                <th>Duration</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              <For each={filtered()}>
-                {(entry) => (
-                  <tr>
-                    <td class="muted">{new Date(entry.timestamp).toLocaleTimeString()}</td>
-                    <td><code>{entry.actor}</code></td>
-                    <td><code>{entry.tool}</code></td>
-                    <td><code>{entry.summary}</code></td>
-                    <td>
-                      <span class={`badge ${entry.outcome === "ok" ? "ok" : "danger"}`}>
-                        {entry.outcome}
-                      </span>
-                    </td>
-                    <td class="muted">{entry.duration_ms}ms</td>
-                    <td>
-                      <Show when={entry.rollback_id}>
-                        {(rbId) => (
-                          <Show
-                            when={!entry.rolled_back}
-                            fallback={<span class="badge">rolled back</span>}
-                          >
-                            <button
-                              class="btn"
-                              style="padding: 3px 9px; font-size: 0.78rem;"
-                              disabled={busyId() === rbId()}
-                              onClick={() => handleRollback(entry)}
+        <Show
+          when={filtered().length > 0}
+          fallback={
+            <p class="text-xs text-[var(--v-text-muted)] py-6 text-center">
+              No audit entries match.
+            </p>
+          }
+        >
+          <div class="overflow-x-auto rounded-xl border border-[var(--v-border)]">
+            <table class="w-full border-collapse text-xs">
+              <thead>
+                <tr class="bg-[var(--v-subtle)] text-[var(--v-text-muted)] border-b border-[var(--v-border)]">
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Time</th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Actor</th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Tool</th>
+                  <th class="text-left font-medium px-3 py-2.5">Summary</th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Outcome</th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Duration</th>
+                  <th class="text-right font-medium px-3 py-2.5 whitespace-nowrap">Action</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--v-border)]">
+                <For each={filtered()}>
+                  {(entry) => (
+                    <tr class="hover:bg-[var(--v-subtle)]/60 transition-colors">
+                      <td class="px-3 py-2.5 text-[var(--v-text-muted)] tabular-nums whitespace-nowrap">
+                        {new Date(entry.timestamp).toLocaleTimeString()}
+                      </td>
+                      <td class="px-3 py-2.5 font-mono text-[11px] text-[var(--v-text-secondary)] whitespace-nowrap">
+                        {entry.actor}
+                      </td>
+                      <td class="px-3 py-2.5 font-mono text-[11px] font-medium text-[var(--v-text)] whitespace-nowrap">
+                        {entry.tool}
+                      </td>
+                      <td class="px-3 py-2.5 font-mono text-[11px] text-[var(--v-text-secondary)] max-w-md break-words">
+                        {entry.summary}
+                      </td>
+                      <td class="px-3 py-2.5 whitespace-nowrap">
+                        <span
+                          class={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                            entry.outcome === "ok"
+                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+                              : "bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20"
+                          }`}
+                        >
+                          {entry.outcome}
+                        </span>
+                      </td>
+                      <td class="px-3 py-2.5 text-[var(--v-text-muted)] tabular-nums whitespace-nowrap">
+                        {entry.duration_ms}ms
+                      </td>
+                      <td class="px-3 py-2.5 text-right whitespace-nowrap">
+                        <Show when={entry.rollback_id}>
+                          {(rbId) => (
+                            <Show
+                              when={!entry.rolled_back}
+                              fallback={
+                                <span class="px-2 py-0.5 rounded-full text-[11px] bg-[var(--v-subtle)] text-[var(--v-text-muted)] border border-[var(--v-border)]">
+                                  rolled back
+                                </span>
+                              }
                             >
-                              {busyId() === rbId() ? "Rolling back..." : "Rollback"}
-                            </button>
-                          </Show>
-                        )}
-                      </Show>
-                    </td>
-                  </tr>
-                )}
-              </For>
-            </tbody>
-          </table>
-        </div>
-      </Show>
+                              <button
+                                type="button"
+                                class="v-btn h-7 px-2.5 text-[11px]"
+                                disabled={busyId() === rbId()}
+                                onClick={() => void handleRollback(entry)}
+                              >
+                                <span class="i-ri-arrow-go-back-line text-xs" />
+                                <span>
+                                  {busyId() === rbId() ? "Rolling back..." : "Rollback"}
+                                </span>
+                              </button>
+                            </Show>
+                          )}
+                        </Show>
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
+        </Show>
+      </section>
     </div>
   );
 }

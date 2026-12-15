@@ -23,68 +23,132 @@ export function TasksTab(props: Props) {
     }
   };
 
+  const statusBadgeClass = (status: TaskSnapshot["status"]) => {
+    if (status === "running") {
+      return "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25";
+    }
+    if (status === "completed") {
+      return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25";
+    }
+    return "bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/25";
+  };
+
   return (
-    <div class="card">
-      <div class="between" style="margin-bottom: 10px;">
-        <h2>Shell Tasks ({props.tasks.length})</h2>
-        <button class="btn" onClick={props.onRefresh}>Refresh</button>
-      </div>
-      <Show when={error()}>
-        <div class="banner error">{error()}</div>
-      </Show>
-      <Show
-        when={props.tasks.length > 0}
-        fallback={<p class="muted">No shell tasks recorded yet.</p>}
-      >
-        <For each={props.tasks}>
-          {(task) => (
-            <div class="card" style="background: var(--panel-2);">
-              <div class="between">
-                <div class="row">
-                  <span
-                    class={`badge ${
-                      task.status === "running"
-                        ? "warn"
-                        : task.status === "completed"
-                          ? "ok"
-                          : "danger"
-                    }`}
-                  >
-                    {task.status}
-                  </span>
-                  <Show when={task.exit_code !== null}>
-                    <span class="badge">exit {task.exit_code}</span>
-                  </Show>
-                  <Show when={task.truncated}>
-                    <span class="badge warn">
-                      tail ({task.dropped_bytes}B dropped)
-                    </span>
-                  </Show>
-                  <code class="muted">{task.task_id}</code>
-                </div>
-                <Show when={task.status === "running"}>
-                  <button
-                    class="btn danger"
-                    disabled={busyId() === task.task_id}
-                    onClick={() => kill(task.task_id)}
-                  >
-                    Kill Task
-                  </button>
-                </Show>
-              </div>
-              <pre class="box">$ {task.command}</pre>
-              <Show when={task.stdout}>
-                <div class="muted">stdout</div>
-                <pre class="box">{task.stdout}</pre>
-              </Show>
-              <Show when={task.stderr}>
-                <div class="muted">stderr</div>
-                <pre class="box">{task.stderr}</pre>
-              </Show>
+    <div class="space-y-5 animate-view-enter">
+      <section class="v-card p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="i-ri-terminal-box-line text-base text-[var(--v-text-secondary)]" />
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">Shell Tasks</h2>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
+              {props.tasks.length}
+            </span>
+          </div>
+          <button type="button" class="v-btn" onClick={props.onRefresh}>
+            <span class="i-ri-refresh-line text-xs" />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        <Show when={error()}>
+          {(err) => (
+            <div class="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+              <span class="i-ri-error-warning-line text-base shrink-0" />
+              <span>{err()}</span>
             </div>
           )}
-        </For>
-      </Show>
+        </Show>
+
+        <Show
+          when={props.tasks.length > 0}
+          fallback={
+            <div class="py-10 px-4 text-center rounded-xl border border-dashed border-[var(--v-border)] bg-[var(--v-subtle)]/50">
+              <div class="w-10 h-10 rounded-full bg-[var(--v-subtle)] text-[var(--v-text-muted)] flex items-center justify-center mx-auto mb-2.5 border border-[var(--v-border)]">
+                <span class="i-ri-terminal-box-line text-xl" />
+              </div>
+              <p class="text-sm font-medium text-[var(--v-text)]">No shell tasks recorded yet</p>
+              <p class="text-xs text-[var(--v-text-muted)] mt-1">
+                Background and completed command outputs will appear here.
+              </p>
+            </div>
+          }
+        >
+          <div class="space-y-3.5">
+            <For each={props.tasks}>
+              {(task) => (
+                <div class="v-card-elevated p-4 space-y-2.5 animate-card-enter">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span
+                        class={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${statusBadgeClass(task.status)}`}
+                      >
+                        <Show when={task.status === "running"}>
+                          <span class="relative flex h-1.5 w-1.5">
+                            <span class="animate-pulse-ring absolute inline-flex h-full w-full rounded-full bg-amber-500" />
+                            <span class="relative inline-flex rounded-full h-1.5 w-1.5 bg-amber-500" />
+                          </span>
+                        </Show>
+                        <span>{task.status}</span>
+                      </span>
+                      <Show when={task.exit_code !== null}>
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
+                          exit {task.exit_code}
+                        </span>
+                      </Show>
+                      <Show when={task.truncated}>
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                          tail ({task.dropped_bytes}B dropped)
+                        </span>
+                      </Show>
+                      <code class="text-[11px] font-mono text-[var(--v-text-muted)]">
+                        {task.task_id}
+                      </code>
+                    </div>
+
+                    <Show when={task.status === "running"}>
+                      <button
+                        type="button"
+                        class="v-btn-danger"
+                        disabled={busyId() === task.task_id}
+                        onClick={() => void kill(task.task_id)}
+                      >
+                        <span class="i-ri-stop-circle-line text-sm" />
+                        <span>Kill Task</span>
+                      </button>
+                    </Show>
+                  </div>
+
+                  <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] px-3 py-2 text-xs font-mono text-[var(--v-text)] overflow-x-auto whitespace-pre-wrap break-words">
+                    $ {task.command}
+                  </pre>
+
+                  <Show when={task.stdout}>
+                    <div class="space-y-1">
+                      <div class="text-[11px] font-medium uppercase tracking-wider text-[var(--v-text-muted)]">
+                        stdout
+                      </div>
+                      <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] px-3 py-2 text-xs font-mono text-[var(--v-text-secondary)] overflow-x-auto max-h-60 whitespace-pre-wrap break-words">
+                        {task.stdout}
+                      </pre>
+                    </div>
+                  </Show>
+
+                  <Show when={task.stderr}>
+                    <div class="space-y-1">
+                      <div class="text-[11px] font-medium uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                        stderr
+                      </div>
+                      <pre class="rounded-lg border border-rose-500/25 bg-rose-500/8 px-3 py-2 text-xs font-mono text-rose-700 dark:text-rose-300 overflow-x-auto max-h-60 whitespace-pre-wrap break-words">
+                        {task.stderr}
+                      </pre>
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </section>
     </div>
   );
 }

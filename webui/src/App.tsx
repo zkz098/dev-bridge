@@ -14,12 +14,13 @@ import {
 import { ApprovalsTab } from "./components/ApprovalsTab";
 import { AuditTab } from "./components/AuditTab";
 import { ConfigTab } from "./components/ConfigTab";
+import { Header } from "./components/Header";
 import { LogsTab } from "./components/LogsTab";
+import { MobileNav } from "./components/MobileNav";
+import type { TabKey } from "./components/nav";
 import { TasksTab } from "./components/TasksTab";
 import { TunnelTab } from "./components/TunnelTab";
 import { UpdateTab } from "./components/UpdateTab";
-
-type TabKey = "approvals" | "config" | "tunnel" | "tasks" | "audit" | "logs" | "update";
 
 export function App() {
   const [tab, setTab] = createSignal<TabKey>("approvals");
@@ -101,6 +102,23 @@ export function App() {
     }
   };
 
+  const selectTab = (next: TabKey) => {
+    setTab(next);
+    if (next === "config") {
+      void loadConfig().catch(() => undefined);
+    } else if (next === "tunnel") {
+      void api.getTunnel().then(setTunnel).catch(() => undefined);
+    } else if (next === "tasks") {
+      void api.getTasks().then((r) => setTasks(r.tasks)).catch(() => undefined);
+    } else if (next === "audit") {
+      void api.getAudit(100).then((r) => setAudit(r.entries)).catch(() => undefined);
+    } else if (next === "logs") {
+      void loadLogs().catch(() => undefined);
+    } else if (next === "update") {
+      void api.getUpdate().then(setUpdate).catch(() => undefined);
+    }
+  };
+
   onMount(() => {
     void loadAll();
     const es = new EventSource("/api/events");
@@ -131,165 +149,115 @@ export function App() {
     });
   });
 
+  const runningTasksCount = () => tasks().filter((t) => t.status === "running").length;
+  const updateAvailable = () => {
+    const st = update()?.state;
+    return st === "update_available" || st === "installed_restart_required";
+  };
+
   return (
-    <div class="shell">
-      <header class="topbar">
-        <div class="brand">
-          <h1>dev-bridge</h1>
-          <Show when={status()}>
-            {(s) => <span class="badge">v{s().version}</span>}
-          </Show>
-          <span class={`badge ${sseConnected() ? "ok" : "warn"}`}>
-            {sseConnected() ? "Live SSE" : "Reconnecting"}
-          </span>
-        </div>
+    <div class="min-h-screen flex flex-col vercel-grid-bg">
+      <Header
+        tab={tab()}
+        onSelectTab={selectTab}
+        sseConnected={sseConnected()}
+        status={status()}
+        pendingCount={pending().length}
+        runningTasks={runningTasksCount()}
+        tunnelState={tunnel()?.state ?? status()?.tunnel_state}
+        updateAvailable={updateAvailable()}
+        readOnly={config()?.approval.read_only}
+        hasConfig={Boolean(config())}
+        onToggleReadOnly={() => void toggleReadOnly()}
+      />
 
-        <div class="topbar-actions">
-          <Show when={status()}>
-            {(s) => (
-              <>
-                <span class={`badge ${s().tunnel_state === "running" ? "ok" : s().tunnel_state === "error" ? "danger" : ""}`}>
-                  Tunnel: {s().tunnel_state}
-                </span>
-                <span class="badge">{s().user}</span>
-                <span class={`badge ${s().auth_enabled ? "ok" : "warn"}`}>
-                  {s().auth_enabled ? "CF Access Auth" : "No Auth (Local)"}
-                </span>
-              </>
-            )}
-          </Show>
-          <Show when={config()}>
-            {(cfg) => (
+      <main class="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-24 lg:pb-10 space-y-5">
+        <Show when={error()}>
+          {(err) => (
+            <div class="animate-toast-in rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs sm:text-sm text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="i-ri-error-warning-line text-base shrink-0" />
+                <span class="break-words">{err()}</span>
+              </div>
               <button
-                class={`btn ${cfg().approval.read_only ? "danger" : ""}`}
-                onClick={toggleReadOnly}
+                type="button"
+                onClick={() => setError(null)}
+                class="text-xs opacity-75 hover:opacity-100 bg-transparent border-0 cursor-pointer shrink-0"
               >
-                {cfg().approval.read_only ? "Read-Only: ON" : "Read-Only: OFF"}
+                <span class="i-ri-close-line text-base" />
               </button>
-            )}
-          </Show>
-        </div>
-      </header>
+            </div>
+          )}
+        </Show>
 
-      <Show when={error()}>
-        <div class="banner error">{error()}</div>
-      </Show>
+        <Show when={tab() === "approvals"}>
+          <ApprovalsTab
+            pending={pending()}
+            sessionRules={sessionRules()}
+            status={status()}
+            config={config()}
+            onRefresh={() => void loadAll()}
+          />
+        </Show>
 
-      <nav class="tabs">
-        <button
-          class={`tab-btn ${tab() === "approvals" ? "active" : ""}`}
-          onClick={() => setTab("approvals")}
-        >
-          Approvals ({pending().length})
-        </button>
-        <button
-          class={`tab-btn ${tab() === "config" ? "active" : ""}`}
-          onClick={() => {
-            setTab("config");
-            void loadConfig();
-          }}
-        >
-          Config
-        </button>
-        <button
-          class={`tab-btn ${tab() === "tunnel" ? "active" : ""}`}
-          onClick={() => {
-            setTab("tunnel");
-            void api.getTunnel().then(setTunnel);
-          }}
-        >
-          Tunnel ({tunnel()?.state ?? "stopped"})
-        </button>
-        <button
-          class={`tab-btn ${tab() === "tasks" ? "active" : ""}`}
-          onClick={() => {
-            setTab("tasks");
-            void api.getTasks().then((r) => setTasks(r.tasks));
-          }}
-        >
-          Tasks ({tasks().length})
-        </button>
-        <button
-          class={`tab-btn ${tab() === "audit" ? "active" : ""}`}
-          onClick={() => {
-            setTab("audit");
-            void api.getAudit(100).then((r) => setAudit(r.entries));
-          }}
-        >
-          Audit ({audit().length})
-        </button>
-        <button
-          class={`tab-btn ${tab() === "logs" ? "active" : ""}`}
-          onClick={() => {
-            setTab("logs");
-            void loadLogs();
-          }}
-        >
-          Logs ({logs().length})
-        </button>
-        <button
-          class={`tab-btn ${tab() === "update" ? "active" : ""}`}
-          onClick={() => {
-            setTab("update");
-            void api.getUpdate().then(setUpdate);
-          }}
-        >
-          Update
-        </button>
-      </nav>
+        <Show when={tab() === "config"}>
+          <ConfigTab
+            config={config()}
+            configPath={configPath()}
+            onSaved={() => void loadAll()}
+          />
+        </Show>
 
-      <Show when={tab() === "approvals"}>
-        <ApprovalsTab
-          pending={pending()}
-          sessionRules={sessionRules()}
-          onRefresh={() => void loadAll()}
-        />
-      </Show>
-      <Show when={tab() === "config"}>
-        <ConfigTab
-          config={config()}
-          configPath={configPath()}
-          onSaved={() => void loadAll()}
-        />
-      </Show>
-      <Show when={tab() === "tunnel"}>
-        <TunnelTab
-          config={config()}
-          tokenConfigured={tokenConfigured()}
-          tunnel={tunnel()}
-          onRefresh={() => void loadAll()}
-        />
-      </Show>
-      <Show when={tab() === "tasks"}>
-        <TasksTab
-          tasks={tasks()}
-          onRefresh={() => void api.getTasks().then((r) => setTasks(r.tasks))}
-        />
-      </Show>
-      <Show when={tab() === "audit"}>
-        <AuditTab
-          entries={audit()}
-          onRefresh={() => void api.getAudit(100).then((r) => setAudit(r.entries))}
-        />
-      </Show>
-      <Show when={tab() === "logs"}>
-        <LogsTab
-          entries={logs()}
-          level={logLevel()}
-          onLevelChange={(lvl) => {
-            setLogLevel(lvl);
-            void loadLogs(lvl);
-          }}
-          onRefresh={() => void loadLogs()}
-        />
-      </Show>
-      <Show when={tab() === "update"}>
-        <UpdateTab
-          config={config()}
-          update={update()}
-          onRefresh={() => void loadAll()}
-        />
-      </Show>
+        <Show when={tab() === "tunnel"}>
+          <TunnelTab
+            config={config()}
+            tokenConfigured={tokenConfigured()}
+            tunnel={tunnel()}
+            onRefresh={() => void loadAll()}
+          />
+        </Show>
+
+        <Show when={tab() === "tasks"}>
+          <TasksTab
+            tasks={tasks()}
+            onRefresh={() => void api.getTasks().then((r) => setTasks(r.tasks))}
+          />
+        </Show>
+
+        <Show when={tab() === "audit"}>
+          <AuditTab
+            entries={audit()}
+            onRefresh={() => void api.getAudit(100).then((r) => setAudit(r.entries))}
+          />
+        </Show>
+
+        <Show when={tab() === "logs"}>
+          <LogsTab
+            entries={logs()}
+            level={logLevel()}
+            onLevelChange={(lvl) => {
+              setLogLevel(lvl);
+              void loadLogs(lvl);
+            }}
+            onRefresh={() => void loadLogs()}
+          />
+        </Show>
+
+        <Show when={tab() === "update"}>
+          <UpdateTab
+            config={config()}
+            update={update()}
+            onRefresh={() => void loadAll()}
+          />
+        </Show>
+      </main>
+
+      <MobileNav
+        tab={tab()}
+        onSelectTab={selectTab}
+        pendingCount={pending().length}
+        updateAvailable={updateAvailable()}
+      />
     </div>
   );
 }

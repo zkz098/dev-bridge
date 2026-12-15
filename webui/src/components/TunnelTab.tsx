@@ -75,79 +75,171 @@ export function TunnelTab(props: Props) {
     }
   };
 
-  const badgeClass = () => {
+  const stateBadgeStyle = () => {
     const st = props.tunnel?.state;
-    if (st === "running") return "ok";
-    if (st === "starting") return "warn";
-    if (st === "error") return "danger";
-    return "";
+    if (st === "running") {
+      return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25";
+    }
+    if (st === "starting") {
+      return "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25";
+    }
+    if (st === "error") {
+      return "bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/25";
+    }
+    return "bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border-[var(--v-border)]";
   };
 
   return (
-    <div>
+    <div class="space-y-5 animate-view-enter">
       <Show when={banner()}>
-        {(b) => <div class={`banner ${b().kind}`}>{b().text}</div>}
+        {(b) => (
+          <div
+            class={`animate-toast-in rounded-xl border px-4 py-3 text-xs sm:text-sm flex items-center justify-between gap-3 ${
+              b().kind === "success"
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+            }`}
+          >
+            <div class="flex items-center gap-2">
+              <span
+                class={`text-base shrink-0 ${
+                  b().kind === "success" ? "i-ri-checkbox-circle-line" : "i-ri-error-warning-line"
+                }`}
+              />
+              <span>{b().text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              class="opacity-70 hover:opacity-100 bg-transparent border-0 cursor-pointer"
+            >
+              <span class="i-ri-close-line text-base" />
+            </button>
+          </div>
+        )}
       </Show>
 
-      <div class="card">
-        <div class="between" style="margin-bottom: 10px;">
-          <div class="row">
-            <h2>Managed Cloudflare Tunnel</h2>
-            <span class={`badge ${badgeClass()}`}>
-              {props.tunnel?.state ?? "unknown"}
+      {/* Managed Tunnel Status */}
+      <section class="v-card p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="i-ri-global-line text-base text-[var(--v-text-secondary)]" />
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">Managed Cloudflare Tunnel</h2>
+            <span
+              class={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${stateBadgeStyle()}`}
+            >
+              <Show when={props.tunnel?.state === "running"}>
+                <span class="relative flex h-1.5 w-1.5">
+                  <span class="animate-pulse-ring absolute inline-flex h-full w-full rounded-full bg-emerald-500" />
+                  <span class="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
+                </span>
+              </Show>
+              <span>{props.tunnel?.state ?? "unknown"}</span>
             </span>
             <Show when={props.tunnel?.pid !== null && props.tunnel?.pid !== undefined}>
-              <span class="badge">PID {props.tunnel?.pid}</span>
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
+                PID {props.tunnel?.pid}
+              </span>
             </Show>
-            <span class={`badge ${props.tokenConfigured ? "ok" : "warn"}`}>
+            <span
+              class={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                props.tokenConfigured
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+                  : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
+              }`}
+            >
               {props.tokenConfigured ? "Token Configured" : "No Token"}
             </span>
           </div>
 
-          <div class="row">
-            <button class="btn success" disabled={busy()} onClick={() => void runAction(api.startTunnel)}>
-              Start
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="v-btn-success"
+              disabled={busy()}
+              onClick={() => void runAction(api.startTunnel)}
+            >
+              <span class="i-ri-play-line text-sm" />
+              <span>Start</span>
             </button>
-            <button class="btn primary" disabled={busy()} onClick={() => void runAction(api.restartTunnel)}>
-              Restart
+            <button
+              type="button"
+              class="v-btn-primary"
+              disabled={busy()}
+              onClick={() => void runAction(api.restartTunnel)}
+            >
+              <span class="i-ri-restart-line text-sm" />
+              <span>Restart</span>
             </button>
-            <button class="btn danger" disabled={busy()} onClick={() => void runAction(api.stopTunnel)}>
-              Stop
+            <button
+              type="button"
+              class="v-btn-danger"
+              disabled={busy()}
+              onClick={() => void runAction(api.stopTunnel)}
+            >
+              <span class="i-ri-stop-circle-line text-sm" />
+              <span>Stop</span>
             </button>
-            <button class="btn" disabled={busy()} onClick={props.onRefresh}>
-              Refresh
+            <button type="button" class="v-btn" disabled={busy()} onClick={props.onRefresh}>
+              <span class="i-ri-refresh-line text-xs" />
+              <span>Refresh</span>
             </button>
           </div>
         </div>
 
         <Show when={props.tunnel?.last_error}>
-          {(err) => <div class="banner error">{err()}</div>}
+          {(err) => (
+            <div class="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+              <span class="i-ri-error-warning-line text-base shrink-0" />
+              <span>{err()}</span>
+            </div>
+          )}
         </Show>
 
-        <div class="banner">
-          <strong>Cloudflare Zero Trust Public Hostname 填写参考：</strong>
-          Service Type 选择 <code>HTTP</code>，URL 填写{" "}
-          <code>{props.config?.bind_addr ?? "127.0.0.1:8787"}</code>，Path 留空，并在{" "}
-          <code>Config → Allowed HTTP Host Headers</code> 中添加你的公网域名。
+        <div class="rounded-xl border border-sky-500/25 bg-sky-500/8 px-3.5 py-3 text-xs text-[var(--v-text-secondary)] flex items-start gap-2.5 leading-relaxed">
+          <span class="i-ri-information-line text-base text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+          <div>
+            <strong class="font-semibold text-[var(--v-text)]">
+              Cloudflare Zero Trust Public Hostname 填写参考：
+            </strong>
+            Service Type 选择{" "}
+            <code class="px-1.5 py-0.5 rounded bg-[var(--v-subtle)] border border-[var(--v-border)] font-mono text-[11px] text-[var(--v-text)]">
+              HTTP
+            </code>
+            ，URL 填写{" "}
+            <code class="px-1.5 py-0.5 rounded bg-[var(--v-subtle)] border border-[var(--v-border)] font-mono text-[11px] text-[var(--v-text)]">
+              {props.config?.bind_addr ?? "127.0.0.1:8787"}
+            </code>
+            ，Path 留空，并在{" "}
+            <code class="px-1.5 py-0.5 rounded bg-[var(--v-subtle)] border border-[var(--v-border)] font-mono text-[11px] text-[var(--v-text)]">
+              Config → Allowed HTTP Host Headers
+            </code>{" "}
+            中添加你的公网域名。
+          </div>
         </div>
-      </div>
+      </section>
 
-      <form class="card" onSubmit={saveSettings}>
-        <h3>Tunnel Configuration</h3>
-        <div class="grid-2">
-          <label class="field">
-            cloudflared Binary Path
+      {/* Tunnel Configuration */}
+      <form class="v-card p-4 sm:p-5 space-y-4" onSubmit={saveSettings}>
+        <div class="flex items-center gap-2">
+          <span class="i-ri-settings-4-line text-base text-[var(--v-text-secondary)]" />
+          <h3 class="text-sm font-semibold text-[var(--v-text)]">Tunnel Configuration</h3>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
+            <span>cloudflared Binary Path</span>
             <input
-              class="mono"
+              class="v-input font-mono text-xs"
               type="text"
               value={bin()}
               onInput={(e) => setBin(e.currentTarget.value)}
             />
           </label>
-          <label class="field">
-            Tunnel Token (leave blank to keep existing)
+          <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
+            <span>Tunnel Token (leave blank to keep existing)</span>
             <input
-              class="mono"
+              class="v-input font-mono text-xs"
               type="password"
               value={tokenInput()}
               onInput={(e) => setTokenInput(e.currentTarget.value)}
@@ -156,28 +248,30 @@ export function TunnelTab(props: Props) {
           </label>
         </div>
 
-        <label class="field">
-          Extra Arguments (one per line, e.g. --protocol http2)
+        <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
+          <span>Extra Arguments (one per line, e.g. --protocol http2)</span>
           <textarea
-            class="mono"
+            class="v-input font-mono text-xs min-h-20 resize-y"
             value={extraArgs()}
             onInput={(e) => setExtraArgs(e.currentTarget.value)}
           />
         </label>
 
-        <div class="row" style="margin-bottom: 12px;">
-          <label class="row" style="cursor: pointer;">
+        <div class="flex flex-wrap items-center gap-4">
+          <label class="flex items-center gap-2 cursor-pointer text-xs text-[var(--v-text)]">
             <input
               type="checkbox"
+              class="rounded border-[var(--v-border)] accent-sky-600 w-4 h-4 cursor-pointer"
               checked={enabled()}
               onChange={(e) => setEnabled(e.currentTarget.checked)}
             />
             <span>Auto-start tunnel when dev-bridge boots</span>
           </label>
           <Show when={props.tokenConfigured}>
-            <label class="row" style="cursor: pointer;">
+            <label class="flex items-center gap-2 cursor-pointer text-xs text-rose-700 dark:text-rose-400">
               <input
                 type="checkbox"
+                class="rounded border-[var(--v-border)] accent-rose-600 w-4 h-4 cursor-pointer"
                 checked={clearToken()}
                 onChange={(e) => setClearToken(e.currentTarget.checked)}
               />
@@ -186,20 +280,29 @@ export function TunnelTab(props: Props) {
           </Show>
         </div>
 
-        <button class="btn primary" type="submit" disabled={busy()}>
-          Save Tunnel Settings
-        </button>
+        <div class="flex items-center justify-end pt-2 border-t border-[var(--v-border)]">
+          <button class="v-btn-primary" type="submit" disabled={busy()}>
+            <span class="i-ri-save-line text-sm" />
+            <span>Save Tunnel Settings</span>
+          </button>
+        </div>
       </form>
 
-      <div class="card">
-        <h3>Recent cloudflared Logs</h3>
+      {/* Recent cloudflared Logs */}
+      <section class="v-card p-4 sm:p-5 space-y-3">
+        <div class="flex items-center gap-2">
+          <span class="i-ri-terminal-line text-base text-[var(--v-text-secondary)]" />
+          <h3 class="text-sm font-semibold text-[var(--v-text)]">Recent cloudflared Logs</h3>
+        </div>
         <Show
           when={(props.tunnel?.recent_logs.length ?? 0) > 0}
-          fallback={<p class="muted">No tunnel logs captured yet.</p>}
+          fallback={<p class="text-xs text-[var(--v-text-muted)]">No tunnel logs captured yet.</p>}
         >
-          <pre class="box">{props.tunnel?.recent_logs.join("\n")}</pre>
+          <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] p-3 text-xs font-mono text-[var(--v-text-secondary)] overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
+            {props.tunnel?.recent_logs.join("\n")}
+          </pre>
         </Show>
-      </div>
+      </section>
     </div>
   );
 }

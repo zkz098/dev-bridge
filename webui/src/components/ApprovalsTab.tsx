@@ -1,9 +1,18 @@
 import { For, Show, createSignal, onCleanup } from "solid-js";
-import { api, type PendingApprovalView, type ResolutionKind, type SessionRule } from "../api";
+import {
+  api,
+  type AppConfig,
+  type PendingApprovalView,
+  type ResolutionKind,
+  type SessionRule,
+  type StatusResponse,
+} from "../api";
 
 interface Props {
   pending: PendingApprovalView[];
   sessionRules: SessionRule[];
+  status: StatusResponse | null;
+  config: AppConfig | null;
   onRefresh: () => void;
 }
 
@@ -59,147 +68,316 @@ export function ApprovalsTab(props: Props) {
     }
   };
 
+  const extraDetails = (details: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(details).filter(([k]) => k !== "diff"));
+
+  const policyTitle = () => {
+    if (props.config?.approval.read_only || props.status?.read_only) return "Read-Only";
+    return props.config?.approval.mode ?? "—";
+  };
+
+  const policySub = () => {
+    if (!props.status) return "Loading status…";
+    return `${props.status.auth_enabled ? "CF Access" : "Local"} · ${props.status.user}`;
+  };
+
   return (
-    <div>
-      <Show when={error()}>
-        <div class="banner error">{error()}</div>
-      </Show>
-
-      <div class="card">
-        <div class="between" style="margin-bottom: 10px;">
-          <h2>Pending Approvals ({props.pending.length})</h2>
-          <button class="btn" onClick={props.onRefresh}>Refresh</button>
-        </div>
-        <Show
-          when={props.pending.length > 0}
-          fallback={<p class="muted">No pending permission requests. Agent mutations requiring review will appear here in real time.</p>}
-        >
-          <For each={props.pending}>
-            {(item) => (
-              <div class="card" style="background: var(--panel-2);">
-                <div class="between">
-                  <div class="row">
-                    <span class="badge warn">{item.request.action}</span>
-                    <span class="badge">{item.request.actor}</span>
-                  </div>
-                  <span class="badge danger">Expires in {remainingSecs(item.expires_at)}s</span>
-                </div>
-
-                <pre class="box">{item.request.summary}</pre>
-                <Show when={typeof item.request.details?.diff === "string"}>
-                  <div class="diff-box">
-                    <For each={String(item.request.details.diff).split("\n")}>
-                      {(line) => {
-                        const cls =
-                          line.startsWith("+++") || line.startsWith("---")
-                            ? "diff-meta"
-                            : line.startsWith("@@")
-                              ? "diff-hunk"
-                              : line.startsWith("+")
-                                ? "diff-add"
-                                : line.startsWith("-")
-                                  ? "diff-del"
-                                  : "diff-ctx";
-                        return <div class={`diff-line ${cls}`}>{line || " "}</div>;
-                      }}
-                    </For>
-                  </div>
-                </Show>
-                <pre class="box">
-                  {JSON.stringify(
-                    Object.fromEntries(
-                      Object.entries(item.request.details).filter(([k]) => k !== "diff"),
-                    ),
-                    null,
-                    2,
-                  )}
-                </pre>
-
-                <div class="grid-2" style="margin-top: 8px;">
-                  <Show when={item.request.action === "run_command"}>
-                    <label class="field">
-                      Session Command Prefix (for "Approve Session")
-                      <input
-                        class="mono"
-                        type="text"
-                        value={rules()[item.id] ?? item.suggested_rule ?? ""}
-                        onInput={(e) =>
-                          setRules((prev) => ({ ...prev, [item.id]: e.currentTarget.value }))
-                        }
-                        placeholder="e.g. cargo test"
-                      />
-                    </label>
-                  </Show>
-                  <label class="field">
-                    Denial Reason (sent back to AI if denied)
-                    <input
-                      type="text"
-                      value={reasons()[item.id] ?? ""}
-                      onInput={(e) =>
-                        setReasons((prev) => ({ ...prev, [item.id]: e.currentTarget.value }))
-                      }
-                      placeholder="Optional reason for denying"
-                    />
-                  </label>
-                </div>
-
-                <div class="row">
-                  <button
-                    class="btn success"
-                    disabled={busyId() === item.id}
-                    onClick={() => resolve(item, "approve_once")}
-                  >
-                    Approve Once
-                  </button>
-                  <button
-                    class="btn primary"
-                    disabled={busyId() === item.id}
-                    onClick={() => resolve(item, "approve_session")}
-                  >
-                    Approve Session
-                  </button>
-                  <button
-                    class="btn danger"
-                    disabled={busyId() === item.id}
-                    onClick={() => resolve(item, "deny")}
-                  >
-                    Deny
-                  </button>
-                </div>
-              </div>
-            )}
-          </For>
-        </Show>
+    <div class="space-y-5 animate-view-enter">
+      {/* Compact KPI Strip */}
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <KpiCard
+          delay={0}
+          title="Pending Approvals"
+          value={String(props.pending.length)}
+          sub={props.pending.length > 0 ? "Awaiting operator review" : "Queue is clear"}
+          icon="i-ri-shield-check-line"
+          accent={
+            props.pending.length > 0
+              ? "text-amber-600 dark:text-amber-400 bg-amber-500/12"
+              : "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
+          }
+          highlight={props.pending.length > 0}
+        />
+        <KpiCard
+          delay={50}
+          title="Session Rules"
+          value={String(props.sessionRules.length)}
+          sub="Temporary auto-allow rules"
+          icon="i-ri-key-2-line"
+          accent="text-sky-600 dark:text-sky-400 bg-sky-500/10"
+        />
+        <KpiCard
+          delay={100}
+          title="Running Tasks"
+          value={String(props.status?.running_tasks ?? 0)}
+          sub={`Tunnel: ${props.status?.tunnel_state ?? "unknown"}`}
+          icon="i-ri-terminal-box-line"
+          accent="text-violet-600 dark:text-violet-400 bg-violet-500/10"
+        />
+        <KpiCard
+          delay={150}
+          title="Policy Mode"
+          value={policyTitle()}
+          sub={policySub()}
+          icon={
+            props.config?.approval.read_only || props.status?.read_only
+              ? "i-ri-lock-2-line"
+              : "i-ri-shield-keyhole-line"
+          }
+          accent={
+            props.config?.approval.read_only || props.status?.read_only
+              ? "text-rose-600 dark:text-rose-400 bg-rose-500/10"
+              : "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
+          }
+          monoValue
+        />
       </div>
 
-      <div class="card">
-        <div class="between" style="margin-bottom: 10px;">
-          <h3>Session Allow Rules ({props.sessionRules.length})</h3>
+      <Show when={error()}>
+        {(err) => (
+          <div class="animate-toast-in rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs sm:text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
+            <span class="i-ri-error-warning-line text-base shrink-0" />
+            <span>{err()}</span>
+          </div>
+        )}
+      </Show>
+
+      {/* Pending Approvals Card */}
+      <section class="v-card p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="i-ri-inbox-unarchive-line text-base text-[var(--v-text-secondary)]" />
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">Pending Approvals</h2>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
+              {props.pending.length}
+            </span>
+          </div>
+          <button type="button" class="v-btn" onClick={props.onRefresh}>
+            <span class="i-ri-refresh-line text-xs" />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        <Show
+          when={props.pending.length > 0}
+          fallback={
+            <div class="py-10 px-4 text-center rounded-xl border border-dashed border-[var(--v-border)] bg-[var(--v-subtle)]/50">
+              <div class="w-10 h-10 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-2.5">
+                <span class="i-ri-shield-check-line text-xl" />
+              </div>
+              <p class="text-sm font-medium text-[var(--v-text)]">No pending permission requests</p>
+              <p class="text-xs text-[var(--v-text-muted)] mt-1 max-w-md mx-auto">
+                Agent file mutations and shell executions requiring approval will appear here in real time via SSE.
+              </p>
+            </div>
+          }
+        >
+          <div class="space-y-3.5">
+            <For each={props.pending}>
+              {(item) => {
+                const restDetails = () => extraDetails(item.request.details);
+                return (
+                  <div class="v-card-elevated p-4 space-y-3 animate-card-enter">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25 font-mono">
+                          <span class="i-ri-flashlight-line text-xs" />
+                          {item.request.action}
+                        </span>
+                        <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)] font-mono">
+                          <span class="i-ri-robot-2-line text-xs" />
+                          {item.request.actor}
+                        </span>
+                      </div>
+                      <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium tabular-nums bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/25">
+                        <span class="i-ri-timer-line text-xs" />
+                        Expires in {remainingSecs(item.expires_at)}s
+                      </span>
+                    </div>
+
+                    <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] px-3 py-2.5 text-xs font-mono text-[var(--v-text)] overflow-x-auto whitespace-pre-wrap break-words">
+                      {item.request.summary}
+                    </pre>
+
+                    <Show when={typeof item.request.details?.diff === "string"}>
+                      <div class="diff-box">
+                        <For each={String(item.request.details.diff).split("\n")}>
+                          {(line) => {
+                            const cls =
+                              line.startsWith("+++") || line.startsWith("---")
+                                ? "diff-meta"
+                                : line.startsWith("@@")
+                                  ? "diff-hunk"
+                                  : line.startsWith("+")
+                                    ? "diff-add"
+                                    : line.startsWith("-")
+                                      ? "diff-del"
+                                      : "diff-ctx";
+                            return <div class={`diff-line ${cls}`}>{line || " "}</div>;
+                          }}
+                        </For>
+                      </div>
+                    </Show>
+
+                    <Show when={Object.keys(restDetails()).length > 0}>
+                      <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] px-3 py-2 text-xs font-mono text-[var(--v-text-secondary)] overflow-x-auto max-h-56 whitespace-pre-wrap break-words">
+                        {JSON.stringify(restDetails(), null, 2)}
+                      </pre>
+                    </Show>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      <Show when={item.request.action === "run_command"}>
+                        <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
+                          <span>Session Command Prefix (for "Approve Session")</span>
+                          <input
+                            class="v-input font-mono text-xs"
+                            type="text"
+                            value={rules()[item.id] ?? item.suggested_rule ?? ""}
+                            onInput={(e) =>
+                              setRules((prev) => ({ ...prev, [item.id]: e.currentTarget.value }))
+                            }
+                            placeholder="e.g. cargo test"
+                          />
+                        </label>
+                      </Show>
+                      <label
+                        class={`flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)] ${
+                          item.request.action === "run_command" ? "" : "md:col-span-2"
+                        }`}
+                      >
+                        <span>Denial Reason (sent back to AI if denied)</span>
+                        <input
+                          class="v-input text-xs"
+                          type="text"
+                          value={reasons()[item.id] ?? ""}
+                          onInput={(e) =>
+                            setReasons((prev) => ({ ...prev, [item.id]: e.currentTarget.value }))
+                          }
+                          placeholder="Optional reason for denying"
+                        />
+                      </label>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        class="v-btn-success"
+                        disabled={busyId() === item.id}
+                        onClick={() => void resolve(item, "approve_once")}
+                      >
+                        <span class="i-ri-check-line text-sm" />
+                        <span>Approve Once</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="v-btn-primary"
+                        disabled={busyId() === item.id}
+                        onClick={() => void resolve(item, "approve_session")}
+                      >
+                        <span class="i-ri-shield-check-line text-sm" />
+                        <span>Approve Session</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="v-btn-danger"
+                        disabled={busyId() === item.id}
+                        onClick={() => void resolve(item, "deny")}
+                      >
+                        <span class="i-ri-close-circle-line text-sm" />
+                        <span>Deny</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+      </section>
+
+      {/* Session Allow Rules Card */}
+      <section class="v-card p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="i-ri-key-2-line text-base text-[var(--v-text-secondary)]" />
+            <h3 class="text-sm font-semibold text-[var(--v-text)]">Session Allow Rules</h3>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
+              {props.sessionRules.length}
+            </span>
+          </div>
           <Show when={props.sessionRules.length > 0}>
-            <button class="btn danger" onClick={clearRules}>Clear All</button>
+            <button type="button" class="v-btn-danger-soft" onClick={() => void clearRules()}>
+              <span class="i-ri-delete-bin-6-line text-xs" />
+              <span>Clear All</span>
+            </button>
           </Show>
         </div>
+
         <Show
           when={props.sessionRules.length > 0}
-          fallback={<p class="muted">No temporary session rules active.</p>}
+          fallback={
+            <p class="text-xs text-[var(--v-text-muted)]">No temporary session rules active.</p>
+          }
         >
-          <div class="row">
+          <div class="flex flex-wrap gap-2">
             <For each={props.sessionRules}>
               {(rule, idx) => (
-                <span class="badge ok">
-                  <code>{rule.kind}: {rule.value}</code>
+                <span class="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full text-xs bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                  <code class="font-mono text-[11px]">
+                    {rule.kind}: {rule.value}
+                  </code>
                   <button
-                    class="btn"
-                    style="padding: 1px 6px; font-size: 0.75rem;"
-                    onClick={() => removeRule(idx())}
+                    type="button"
+                    aria-label="Remove session rule"
+                    onClick={() => void removeRule(idx())}
+                    class="w-4 h-4 rounded-full inline-flex items-center justify-center hover:bg-emerald-500/20 bg-transparent border-0 cursor-pointer text-current"
                   >
-                    ×
+                    <span class="i-ri-close-line text-xs" />
                   </button>
                 </span>
               )}
             </For>
           </div>
         </Show>
+      </section>
+    </div>
+  );
+}
+
+function KpiCard(props: {
+  title: string;
+  value: string;
+  sub: string;
+  icon: string;
+  accent: string;
+  delay: number;
+  highlight?: boolean;
+  monoValue?: boolean;
+}) {
+  return (
+    <div
+      class={`animate-card-enter v-card p-3.5 sm:p-4 flex flex-col justify-between gap-2 hover:border-[var(--v-border-hover)] ${
+        props.highlight ? "ring-1 ring-amber-500/30" : ""
+      }`}
+      style={{ "animation-delay": `${props.delay}ms` }}
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs font-medium text-[var(--v-text-secondary)] truncate">
+          {props.title}
+        </span>
+        <span class={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${props.accent}`}>
+          <span class={`${props.icon} text-sm`} />
+        </span>
+      </div>
+      <div>
+        <div
+          class={`text-lg sm:text-xl font-semibold tracking-tight text-[var(--v-text)] truncate ${
+            props.monoValue ? "font-mono text-sm sm:text-base" : "tabular-nums"
+          }`}
+        >
+          {props.value}
+        </div>
+        <div class="text-[11px] text-[var(--v-text-muted)] truncate mt-0.5">{props.sub}</div>
       </div>
     </div>
   );

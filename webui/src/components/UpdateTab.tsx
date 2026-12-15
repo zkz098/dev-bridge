@@ -85,30 +85,76 @@ export function UpdateTab(props: Props) {
     return Math.min(100, Math.round((u.downloaded_bytes / u.total_bytes) * 100));
   };
 
-  const stateBadge = () => {
+  const stateBadgeStyle = () => {
     const st = props.update?.state;
-    if (st === "up_to_date" || st === "installed_restart_required") return "ok";
-    if (st === "update_available" || st === "downloading" || st === "checking") return "warn";
-    if (st === "error") return "danger";
-    return "";
+    if (st === "up_to_date" || st === "installed_restart_required") {
+      return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20";
+    }
+    if (st === "update_available" || st === "downloading" || st === "checking") {
+      return "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25";
+    }
+    if (st === "error") {
+      return "bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20";
+    }
+    return "bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border-[var(--v-border)]";
   };
 
   return (
-    <div>
+    <div class="space-y-5 animate-view-enter">
       <Show when={banner()}>
-        {(b) => <div class={`banner ${b().kind}`}>{b().text}</div>}
+        {(b) => (
+          <div
+            class={`animate-toast-in rounded-xl border px-4 py-3 text-xs sm:text-sm flex items-center justify-between gap-3 ${
+              b().kind === "success"
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+            }`}
+          >
+            <div class="flex items-center gap-2">
+              <span
+                class={`text-base shrink-0 ${
+                  b().kind === "success" ? "i-ri-checkbox-circle-line" : "i-ri-error-warning-line"
+                }`}
+              />
+              <span>{b().text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              class="opacity-70 hover:opacity-100 bg-transparent border-0 cursor-pointer"
+            >
+              <span class="i-ri-close-line text-base" />
+            </button>
+          </div>
+        )}
       </Show>
 
-      <div class="card">
-        <div class="between" style="margin-bottom: 10px;">
-          <div class="row">
-            <h2>Self-Update (sigilup Ed25519 + ML-DSA-65)</h2>
+      {/* Self-Update Status */}
+      <section class="v-card p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="i-ri-refresh-line text-base text-[var(--v-text-secondary)]" />
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">
+              Self-Update (sigilup Ed25519 + ML-DSA-65)
+            </h2>
             <Show when={props.update}>
               {(u) => (
                 <>
-                  <span class="badge">Current: v{u().current_version}</span>
-                  <span class={`badge ${stateBadge()}`}>{u().state}</span>
-                  <span class={`badge ${u().pins_configured ? "ok" : "warn"}`}>
+                  <span class="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
+                    Current: v{u().current_version}
+                  </span>
+                  <span
+                    class={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${stateBadgeStyle()}`}
+                  >
+                    {u().state}
+                  </span>
+                  <span
+                    class={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                      u().pins_configured
+                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
+                    }`}
+                  >
                     {u().pins_configured ? "Pins Configured" : "No Pins File"}
                   </span>
                 </>
@@ -116,16 +162,19 @@ export function UpdateTab(props: Props) {
             </Show>
           </div>
 
-          <div class="row">
+          <div class="flex flex-wrap items-center gap-2">
             <button
-              class="btn primary"
+              type="button"
+              class="v-btn-primary"
               disabled={busy() || props.update?.state === "downloading"}
               onClick={() => void runAction(api.checkUpdate)}
             >
-              Check for Updates
+              <span class="i-ri-search-eye-line text-sm" />
+              <span>Check for Updates</span>
             </button>
             <button
-              class="btn success"
+              type="button"
+              class="v-btn-success"
               disabled={
                 busy() ||
                 props.update?.state === "downloading" ||
@@ -133,80 +182,119 @@ export function UpdateTab(props: Props) {
               }
               onClick={() => void runAction(api.applyUpdate)}
             >
-              Download &amp; Install
+              <span class="i-ri-download-cloud-2-line text-sm" />
+              <span>Download &amp; Install</span>
             </button>
-            <button class="btn" disabled={busy()} onClick={props.onRefresh}>
-              Refresh
+            <button type="button" class="v-btn" disabled={busy()} onClick={props.onRefresh}>
+              <span class="i-ri-refresh-line text-xs" />
+              <span>Refresh</span>
             </button>
           </div>
         </div>
 
         <Show when={props.update?.last_error}>
-          {(err) => <div class="banner error">{err()}</div>}
+          {(err) => (
+            <div class="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+              <span class="i-ri-error-warning-line text-base shrink-0" />
+              <span>{err()}</span>
+            </div>
+          )}
         </Show>
 
         <Show when={props.update?.state === "installed_restart_required"}>
-          <div class="banner success">
-            Verified update v{props.update?.available_version} installed! Restart the{" "}
-            <code>dev-bridge</code> process to activate the new version.
+          <div class="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-3 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+            <span class="i-ri-checkbox-circle-line text-base shrink-0" />
+            <span>
+              Verified update v{props.update?.available_version} installed! Restart the{" "}
+              <code class="font-mono font-semibold">dev-bridge</code> process to activate the new
+              version.
+            </span>
           </div>
         </Show>
 
-        <Show when={props.update?.available_version && props.update?.state !== "installed_restart_required"}>
-          <div class="banner">
-            <strong>Available: v{props.update?.available_version}</strong>
-            <Show when={props.update?.asset_size}>
-              {(sz) => <span> ({formatBytes(sz())})</span>}
-            </Show>
+        <Show
+          when={
+            props.update?.available_version &&
+            props.update?.state !== "installed_restart_required"
+          }
+        >
+          <div class="rounded-xl border border-sky-500/25 bg-sky-500/8 px-3.5 py-3 text-xs space-y-1">
+            <div class="font-semibold text-[var(--v-text)]">
+              Available: v{props.update?.available_version}
+              <Show when={props.update?.asset_size}>
+                {(sz) => (
+                  <span class="font-normal text-[var(--v-text-secondary)] tabular-nums">
+                    {" "}
+                    ({formatBytes(sz())})
+                  </span>
+                )}
+              </Show>
+            </div>
             <Show when={props.update?.asset_url}>
-              {(url) => <div class="muted" style="margin-top: 4px;"><code>{url()}</code></div>}
+              {(url) => (
+                <div class="font-mono text-[11px] text-[var(--v-text-muted)] break-all">
+                  {url()}
+                </div>
+              )}
             </Show>
           </div>
         </Show>
 
         <Show when={props.update?.state === "downloading"}>
-          <div style="margin-top: 10px;">
-            <div class="between muted">
+          <div class="space-y-2 pt-1">
+            <div class="flex items-center justify-between text-xs text-[var(--v-text-secondary)]">
               <span>Downloading &amp; verifying BLAKE3 + SHA-512...</span>
-              <span>
+              <span class="tabular-nums font-mono text-[11px]">
                 {formatBytes(props.update?.downloaded_bytes ?? 0)}
-                {props.update?.total_bytes ? ` / ${formatBytes(props.update.total_bytes)} (${progressPct()}%)` : ""}
+                {props.update?.total_bytes
+                  ? ` / ${formatBytes(props.update.total_bytes)} (${progressPct()}%)`
+                  : ""}
               </span>
             </div>
-            <div style="height: 8px; background: var(--bg); border-radius: 999px; overflow: hidden; margin-top: 6px; border: 1px solid var(--border);">
-              <div style={`height: 100%; width: ${progressPct()}%; background: var(--accent);`} />
+            <div class="h-2 rounded-full bg-[var(--v-subtle)] border border-[var(--v-border)] overflow-hidden">
+              <div
+                class="h-full bg-sky-500 transition-all duration-300"
+                style={{ width: `${progressPct()}%` }}
+              />
             </div>
           </div>
         </Show>
-      </div>
+      </section>
 
-      <form class="card" onSubmit={saveConfig}>
-        <h3>Update Source &amp; Trust Root</h3>
-        <label class="field">
-          Signed Manifest URL (latest.hsig.json)
+      {/* Update Source & Trust Root */}
+      <form class="v-card p-4 sm:p-5 space-y-4" onSubmit={saveConfig}>
+        <div class="flex items-center gap-2">
+          <span class="i-ri-shield-star-line text-base text-[var(--v-text-secondary)]" />
+          <h3 class="text-sm font-semibold text-[var(--v-text)]">
+            Update Source &amp; Trust Root
+          </h3>
+        </div>
+
+        <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
+          <span>Signed Manifest URL (latest.hsig.json)</span>
           <input
-            class="mono"
+            class="v-input font-mono text-xs"
             type="text"
             value={manifestUrl()}
             onInput={(e) => setManifestUrl(e.currentTarget.value)}
           />
         </label>
 
-        <div class="grid-2">
-          <label class="field">
-            sigilup-pins.json Path (Trust Root)
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
+            <span>sigilup-pins.json Path (Trust Root)</span>
             <input
-              class="mono"
+              class="v-input font-mono text-xs"
               type="text"
               value={pinsFile()}
               onInput={(e) => setPinsFile(e.currentTarget.value)}
               placeholder="./sigilup-pins.json"
             />
           </label>
-          <label class="field">
-            Anti-Rollback Epoch File Path (optional)
+          <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
+            <span>Anti-Rollback Epoch File Path (optional)</span>
             <input
-              class="mono"
+              class="v-input font-mono text-xs"
               type="text"
               value={epochFile()}
               onInput={(e) => setEpochFile(e.currentTarget.value)}
@@ -215,18 +303,21 @@ export function UpdateTab(props: Props) {
           </label>
         </div>
 
-        <label class="field">
-          Allowed Download URL Prefixes (one per line)
+        <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
+          <span>Allowed Download URL Prefixes (one per line)</span>
           <textarea
-            class="mono"
+            class="v-input font-mono text-xs min-h-24 resize-y"
             value={prefixes()}
             onInput={(e) => setPrefixes(e.currentTarget.value)}
           />
         </label>
 
-        <button class="btn primary" type="submit" disabled={busy()}>
-          Save Update Settings
-        </button>
+        <div class="flex items-center justify-end pt-2 border-t border-[var(--v-border)]">
+          <button class="v-btn-primary" type="submit" disabled={busy()}>
+            <span class="i-ri-save-line text-sm" />
+            <span>Save Update Settings</span>
+          </button>
+        </div>
       </form>
     </div>
   );
