@@ -1,0 +1,10 @@
+# Example cloudflared configuration for exposing dev-bridge securely via Cloudflare Tunnel.
+# Replace <TUNNEL_UUID>, credentials-file path, and hostname with your own values.
+
+tunnel: <TUNNEL_UUID>
+credentials-file: /home/zkz098/.cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  - hostname: mcp.yourdomain.com
+    service: http://127.0.0.1:8787
+  - service: http_status:404

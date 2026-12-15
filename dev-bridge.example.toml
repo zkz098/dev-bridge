@@ -1,0 +1,76 @@
+# Copy to `dev-bridge.toml` and customize for your machine.
+
+bind_addr = "127.0.0.1:8787"
+allow_non_loopback = false
+
+# At least one workspace directory must be specified.
+workspaces = [
+  "/home/zkz098/projects",
+]
+
+# Include your Cloudflare Tunnel hostname so Host validation accepts forwarded requests.
+allowed_hosts = [
+  "localhost",
+  "127.0.0.1",
+  "::1",
+  "mcp.yourdomain.com",
+]
+
+# Stateless mode avoids session loss across tunnel reconnects or Gemini backend routing.
+stateless_mcp = true
+audit_capacity = 500
+
+[auth]
+enabled = true
+cf_team_domain = "your-team.cloudflareaccess.com"
+cf_aud = "your-cloudflare-access-mcp-application-aud-tag"
+# Optional separate Cloudflare Access application AUD for `/ui` and `/api` subpath (browser login).
+# If omitted, `cf_aud` is reused.
+ui_cf_aud = "your-cloudflare-access-webui-application-aud-tag"
+jwks_ttl_secs = 300
+
+[tunnel]
+# Set enabled = true to auto-start `cloudflared` when dev-bridge boots.
+enabled = false
+# Paste the Tunnel Token from Cloudflare Zero Trust -> Networks -> Tunnels (or pass CLOUDFLARE_TUNNEL_TOKEN).
+# token = "eyJhIjoi..."
+cloudflared_bin = "cloudflared"
+extra_args = []
+
+[approval]
+# Options: "auto_approve" | "shell_and_overwrite" | "all_mutations"
+mode = "shell_and_overwrite"
+read_only = false
+timeout_secs = 60
+shell_allow_prefixes = [
+  "git status",
+  "git diff",
+  "git log",
+  "ls",
+  "cargo check",
+]
+shell_deny_prefixes = [
+  "rm -rf /",
+  "mkfs",
+  "dd if=",
+  "shutdown",
+  "reboot",
+]
+
+[shell]
+default_wait_secs = 30
+max_wait_secs = 60
+default_max_output_bytes = 32768
+max_tasks = 64
+scrub_env_prefixes = [
+  "CF_",
+  "CLOUDFLARE_",
+  "AWS_SECRET",
+  "AWS_SESSION_TOKEN",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+]
