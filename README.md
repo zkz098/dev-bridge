@@ -21,6 +21,22 @@ A Rust **Model Context Protocol (MCP)** server over **Streamable HTTP** (`rmcp` 
   - `get_command_status`
   - `kill_command` (process-group cleanup)
 
+## One-Line Install (Linux x86_64)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zkz098/dev-bridge/master/install.sh | sh
+```
+
+Optional overrides:
+
+```bash
+# Install a specific tag into /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/zkz098/dev-bridge/master/install.sh | \
+  DEV_BRIDGE_VERSION=v0.1.0 DEV_BRIDGE_INSTALL_DIR=/usr/local/bin sh
+```
+
+If `sigilup` is installed in `PATH`, [install.sh](install.sh) automatically verifies the downloaded archive against `.hsig` and `sigilup-pins.json` before installing.
+
 ## Local Quick Start (Testing Only)
 
 ```bash
