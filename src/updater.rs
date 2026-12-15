@@ -16,6 +16,8 @@ use tracing::{error, info};
 
 use crate::config::{AppConfig, UpdateConfig};
 
+const EMBEDDED_SIGILUP_PINS: &str = include_str!("../sigilup-pins.json");
+
 /// Lifecycle state of the self-updater.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -289,16 +291,13 @@ async fn evaluate_manifest(
 }
 
 fn load_trust_store(cfg: &UpdateConfig) -> Result<TrustStore, String> {
-    let Some(path) = cfg.pins_file.as_deref() else {
-        return Err(
-            "update.pins_file is not configured; point it to sigilup-pins.json from release keys"
-                .to_string(),
-        );
+    let raw = match cfg.pins_file.as_deref() {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read sigilup pins file `{}`: {e}", path.display()))?,
+        None => EMBEDDED_SIGILUP_PINS.to_string(),
     };
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read sigilup pins file `{}`: {e}", path.display()))?;
-    let pins = KeyPinFile::from_json_str(&raw)
-        .map_err(|e| format!("invalid sigilup-pins.json `{}`: {e}", path.display()))?;
+    let pins =
+        KeyPinFile::from_json_str(&raw).map_err(|e| format!("invalid sigilup-pins.json: {e}"))?;
     Ok(pins.to_trust_store())
 }
 
@@ -334,7 +333,7 @@ fn snapshot_from(cfg: &UpdateConfig, inner: &UpdateInner) -> UpdateStatusSnapsho
         downloaded_bytes: inner.downloaded.load(Ordering::Relaxed),
         total_bytes,
         manifest_url: cfg.manifest_url.clone(),
-        pins_configured: cfg.pins_file.is_some(),
+        pins_configured: cfg.pins_file.is_some() || !EMBEDDED_SIGILUP_PINS.trim().is_empty(),
         last_checked_at: inner.last_checked_at,
         last_error: inner.last_error.clone(),
     }
@@ -345,15 +344,10 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    #[tokio::test]
-    async fn check_without_pins_file_returns_clear_error() {
-        let cfg = AppConfig {
-            workspaces: vec![PathBuf::from(".")],
-            ..Default::default()
-        };
-        let mgr = UpdateManager::new(Arc::new(RwLock::new(cfg)));
-        let err = mgr.check().await.expect_err("missing pins_file");
-        assert!(err.contains("pins_file"));
+    #[test]
+    fn embedded_pins_loads_valid_trust_store() {
+        let cfg = UpdateConfig::default();
+        assert!(load_trust_store(&cfg).is_ok());
     }
 
     #[tokio::test]
