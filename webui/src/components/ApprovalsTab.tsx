@@ -7,6 +7,7 @@ import {
   type SessionRule,
   type StatusResponse,
 } from "../api";
+import { t, tunnelStateLabel } from "../i18n";
 
 interface Props {
   pending: PendingApprovalView[];
@@ -72,13 +73,15 @@ export function ApprovalsTab(props: Props) {
     Object.fromEntries(Object.entries(details).filter(([k]) => k !== "diff"));
 
   const policyTitle = () => {
-    if (props.config?.approval.read_only || props.status?.read_only) return "Read-Only";
+    if (props.config?.approval.read_only || props.status?.read_only) {
+      return t("approvals.policyReadOnly");
+    }
     return props.config?.approval.mode ?? "—";
   };
 
   const policySub = () => {
-    if (!props.status) return "Loading status…";
-    return `${props.status.auth_enabled ? "CF Access" : "Local"} · ${props.status.user}`;
+    if (!props.status) return t("approvals.loadingStatus");
+    return `${props.status.auth_enabled ? t("common.authCfAccess") : t("common.authLocal")} · ${props.status.user}`;
   };
 
   return (
@@ -87,9 +90,13 @@ export function ApprovalsTab(props: Props) {
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <KpiCard
           delay={0}
-          title="Pending Approvals"
+          title={t("approvals.kpiPending")}
           value={String(props.pending.length)}
-          sub={props.pending.length > 0 ? "Awaiting operator review" : "Queue is clear"}
+          sub={
+            props.pending.length > 0
+              ? t("approvals.kpiPendingSubActive")
+              : t("approvals.kpiPendingSubClear")
+          }
           icon="i-ri-shield-check-line"
           accent={
             props.pending.length > 0
@@ -100,23 +107,25 @@ export function ApprovalsTab(props: Props) {
         />
         <KpiCard
           delay={50}
-          title="Session Rules"
+          title={t("approvals.kpiSessionRules")}
           value={String(props.sessionRules.length)}
-          sub="Temporary auto-allow rules"
+          sub={t("approvals.kpiSessionRulesSub")}
           icon="i-ri-key-2-line"
           accent="text-sky-600 dark:text-sky-400 bg-sky-500/10"
         />
         <KpiCard
           delay={100}
-          title="Running Tasks"
+          title={t("approvals.kpiRunningTasks")}
           value={String(props.status?.running_tasks ?? 0)}
-          sub={`Tunnel: ${props.status?.tunnel_state ?? "unknown"}`}
+          sub={t("approvals.kpiTunnelSub", {
+            state: tunnelStateLabel(props.status?.tunnel_state),
+          })}
           icon="i-ri-terminal-box-line"
           accent="text-violet-600 dark:text-violet-400 bg-violet-500/10"
         />
         <KpiCard
           delay={150}
-          title="Policy Mode"
+          title={t("approvals.kpiPolicyMode")}
           value={policyTitle()}
           sub={policySub()}
           icon={
@@ -147,14 +156,16 @@ export function ApprovalsTab(props: Props) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <span class="i-ri-inbox-unarchive-line text-base text-[var(--v-text-secondary)]" />
-            <h2 class="text-sm font-semibold text-[var(--v-text)]">Pending Approvals</h2>
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">
+              {t("approvals.sectionPending")}
+            </h2>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
               {props.pending.length}
             </span>
           </div>
           <button type="button" class="v-btn" onClick={props.onRefresh}>
             <span class="i-ri-refresh-line text-xs" />
-            <span>Refresh</span>
+            <span>{t("common.refresh")}</span>
           </button>
         </div>
 
@@ -165,9 +176,11 @@ export function ApprovalsTab(props: Props) {
               <div class="w-10 h-10 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-2.5">
                 <span class="i-ri-shield-check-line text-xl" />
               </div>
-              <p class="text-sm font-medium text-[var(--v-text)]">No pending permission requests</p>
+              <p class="text-sm font-medium text-[var(--v-text)]">
+                {t("approvals.emptyTitle")}
+              </p>
               <p class="text-xs text-[var(--v-text-muted)] mt-1 max-w-md mx-auto">
-                Agent file mutations and shell executions requiring approval will appear here in real time via SSE.
+                {t("approvals.emptyDesc")}
               </p>
             </div>
           }
@@ -191,7 +204,7 @@ export function ApprovalsTab(props: Props) {
                       </div>
                       <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium tabular-nums bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/25">
                         <span class="i-ri-timer-line text-xs" />
-                        Expires in {remainingSecs(item.expires_at)}s
+                        {t("approvals.expiresIn", { secs: remainingSecs(item.expires_at) })}
                       </span>
                     </div>
 
@@ -228,7 +241,7 @@ export function ApprovalsTab(props: Props) {
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
                       <Show when={item.request.action === "run_command"}>
                         <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-                          <span>Session Command Prefix (for "Approve Session")</span>
+                          <span>{t("approvals.sessionPrefixLabel")}</span>
                           <input
                             class="v-input font-mono text-xs"
                             type="text"
@@ -236,7 +249,7 @@ export function ApprovalsTab(props: Props) {
                             onInput={(e) =>
                               setRules((prev) => ({ ...prev, [item.id]: e.currentTarget.value }))
                             }
-                            placeholder="e.g. cargo test"
+                            placeholder={t("approvals.sessionPrefixPlaceholder")}
                           />
                         </label>
                       </Show>
@@ -245,7 +258,7 @@ export function ApprovalsTab(props: Props) {
                           item.request.action === "run_command" ? "" : "md:col-span-2"
                         }`}
                       >
-                        <span>Denial Reason (sent back to AI if denied)</span>
+                        <span>{t("approvals.denialReasonLabel")}</span>
                         <input
                           class="v-input text-xs"
                           type="text"
@@ -253,7 +266,7 @@ export function ApprovalsTab(props: Props) {
                           onInput={(e) =>
                             setReasons((prev) => ({ ...prev, [item.id]: e.currentTarget.value }))
                           }
-                          placeholder="Optional reason for denying"
+                          placeholder={t("approvals.denialReasonPlaceholder")}
                         />
                       </label>
                     </div>
@@ -266,7 +279,7 @@ export function ApprovalsTab(props: Props) {
                         onClick={() => void resolve(item, "approve_once")}
                       >
                         <span class="i-ri-check-line text-sm" />
-                        <span>Approve Once</span>
+                        <span>{t("approvals.approveOnce")}</span>
                       </button>
                       <button
                         type="button"
@@ -275,7 +288,7 @@ export function ApprovalsTab(props: Props) {
                         onClick={() => void resolve(item, "approve_session")}
                       >
                         <span class="i-ri-shield-check-line text-sm" />
-                        <span>Approve Session</span>
+                        <span>{t("approvals.approveSession")}</span>
                       </button>
                       <button
                         type="button"
@@ -284,7 +297,7 @@ export function ApprovalsTab(props: Props) {
                         onClick={() => void resolve(item, "deny")}
                       >
                         <span class="i-ri-close-circle-line text-sm" />
-                        <span>Deny</span>
+                        <span>{t("approvals.deny")}</span>
                       </button>
                     </div>
                   </div>
@@ -300,7 +313,9 @@ export function ApprovalsTab(props: Props) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <span class="i-ri-key-2-line text-base text-[var(--v-text-secondary)]" />
-            <h3 class="text-sm font-semibold text-[var(--v-text)]">Session Allow Rules</h3>
+            <h3 class="text-sm font-semibold text-[var(--v-text)]">
+              {t("approvals.sectionSessionRules")}
+            </h3>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
               {props.sessionRules.length}
             </span>
@@ -308,7 +323,7 @@ export function ApprovalsTab(props: Props) {
           <Show when={props.sessionRules.length > 0}>
             <button type="button" class="v-btn-danger-soft" onClick={() => void clearRules()}>
               <span class="i-ri-delete-bin-6-line text-xs" />
-              <span>Clear All</span>
+              <span>{t("approvals.clearAll")}</span>
             </button>
           </Show>
         </div>
@@ -316,7 +331,7 @@ export function ApprovalsTab(props: Props) {
         <Show
           when={props.sessionRules.length > 0}
           fallback={
-            <p class="text-xs text-[var(--v-text-muted)]">No temporary session rules active.</p>
+            <p class="text-xs text-[var(--v-text-muted)]">{t("approvals.noSessionRules")}</p>
           }
         >
           <div class="flex flex-wrap gap-2">
@@ -328,7 +343,7 @@ export function ApprovalsTab(props: Props) {
                   </code>
                   <button
                     type="button"
-                    aria-label="Remove session rule"
+                    aria-label={t("approvals.removeRuleAria")}
                     onClick={() => void removeRule(idx())}
                     class="w-4 h-4 rounded-full inline-flex items-center justify-center hover:bg-emerald-500/20 bg-transparent border-0 cursor-pointer text-current"
                   >

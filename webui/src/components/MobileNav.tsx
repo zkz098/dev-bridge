@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { t } from "../i18n";
 import { NAV_ITEMS, type TabKey } from "./nav";
 
 interface MobileNavProps {
@@ -11,7 +12,7 @@ interface MobileNavProps {
 export function MobileNav(props: MobileNavProps) {
   return (
     <nav
-      aria-label="Mobile Navigation"
+      aria-label={t("nav.mobileAria")}
       class="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[var(--v-border)] bg-white/90 dark:bg-[#13161b]/92 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
     >
       <div class="grid grid-cols-7 h-15">
@@ -46,7 +47,7 @@ export function MobileNav(props: MobileNavProps) {
                   </Show>
                 </span>
                 <span class="text-[10px] leading-none truncate max-w-full px-0.5">
-                  {item.label}
+                  {t(item.labelKey)}
                 </span>
               </button>
             );

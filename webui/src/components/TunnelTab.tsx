@@ -1,5 +1,6 @@
 import { Show, createEffect, createSignal } from "solid-js";
 import { api, type AppConfig, type TunnelStatusSnapshot } from "../api";
+import { t, tunnelStateLabel } from "../i18n";
 
 interface Props {
   config: AppConfig | null;
@@ -110,6 +111,7 @@ export function TunnelTab(props: Props) {
             </div>
             <button
               type="button"
+              aria-label={t("common.close")}
               onClick={() => setBanner(null)}
               class="opacity-70 hover:opacity-100 bg-transparent border-0 cursor-pointer"
             >
@@ -124,7 +126,7 @@ export function TunnelTab(props: Props) {
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="i-ri-global-line text-base text-[var(--v-text-secondary)]" />
-            <h2 class="text-sm font-semibold text-[var(--v-text)]">Managed Cloudflare Tunnel</h2>
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">{t("tunnel.title")}</h2>
             <span
               class={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${stateBadgeStyle()}`}
             >
@@ -134,11 +136,11 @@ export function TunnelTab(props: Props) {
                   <span class="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
                 </span>
               </Show>
-              <span>{props.tunnel?.state ?? "unknown"}</span>
+              <span>{tunnelStateLabel(props.tunnel?.state)}</span>
             </span>
             <Show when={props.tunnel?.pid !== null && props.tunnel?.pid !== undefined}>
               <span class="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
-                PID {props.tunnel?.pid}
+                {t("tunnel.pid", { pid: props.tunnel!.pid! })}
               </span>
             </Show>
             <span
@@ -148,7 +150,7 @@ export function TunnelTab(props: Props) {
                   : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
               }`}
             >
-              {props.tokenConfigured ? "Token Configured" : "No Token"}
+              {props.tokenConfigured ? t("tunnel.tokenConfigured") : t("tunnel.noToken")}
             </span>
           </div>
 
@@ -160,7 +162,7 @@ export function TunnelTab(props: Props) {
               onClick={() => void runAction(api.startTunnel)}
             >
               <span class="i-ri-play-line text-sm" />
-              <span>Start</span>
+              <span>{t("tunnel.start")}</span>
             </button>
             <button
               type="button"
@@ -169,7 +171,7 @@ export function TunnelTab(props: Props) {
               onClick={() => void runAction(api.restartTunnel)}
             >
               <span class="i-ri-restart-line text-sm" />
-              <span>Restart</span>
+              <span>{t("tunnel.restart")}</span>
             </button>
             <button
               type="button"
@@ -178,11 +180,11 @@ export function TunnelTab(props: Props) {
               onClick={() => void runAction(api.stopTunnel)}
             >
               <span class="i-ri-stop-circle-line text-sm" />
-              <span>Stop</span>
+              <span>{t("tunnel.stop")}</span>
             </button>
             <button type="button" class="v-btn" disabled={busy()} onClick={props.onRefresh}>
               <span class="i-ri-refresh-line text-xs" />
-              <span>Refresh</span>
+              <span>{t("common.refresh")}</span>
             </button>
           </div>
         </div>
@@ -199,22 +201,20 @@ export function TunnelTab(props: Props) {
         <div class="rounded-xl border border-sky-500/25 bg-sky-500/8 px-3.5 py-3 text-xs text-[var(--v-text-secondary)] flex items-start gap-2.5 leading-relaxed">
           <span class="i-ri-information-line text-base text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
           <div>
-            <strong class="font-semibold text-[var(--v-text)]">
-              Cloudflare Zero Trust Public Hostname 填写参考：
-            </strong>
-            Service Type 选择{" "}
+            <strong class="font-semibold text-[var(--v-text)]">{t("tunnel.hintTitle")}</strong>
+            {t("tunnel.hintServiceType")}
             <code class="px-1.5 py-0.5 rounded bg-[var(--v-subtle)] border border-[var(--v-border)] font-mono text-[11px] text-[var(--v-text)]">
               HTTP
             </code>
-            ，URL 填写{" "}
+            {t("tunnel.hintUrl")}
             <code class="px-1.5 py-0.5 rounded bg-[var(--v-subtle)] border border-[var(--v-border)] font-mono text-[11px] text-[var(--v-text)]">
               {props.config?.bind_addr ?? "127.0.0.1:8787"}
             </code>
-            ，Path 留空，并在{" "}
+            {t("tunnel.hintPathAndConfig")}
             <code class="px-1.5 py-0.5 rounded bg-[var(--v-subtle)] border border-[var(--v-border)] font-mono text-[11px] text-[var(--v-text)]">
-              Config → Allowed HTTP Host Headers
-            </code>{" "}
-            中添加你的公网域名。
+              {t("nav.config")} → {t("config.allowedHostsShort")}
+            </code>
+            {t("tunnel.hintSuffix")}
           </div>
         </div>
       </section>
@@ -223,12 +223,12 @@ export function TunnelTab(props: Props) {
       <form class="v-card p-4 sm:p-5 space-y-4" onSubmit={saveSettings}>
         <div class="flex items-center gap-2">
           <span class="i-ri-settings-4-line text-base text-[var(--v-text-secondary)]" />
-          <h3 class="text-sm font-semibold text-[var(--v-text)]">Tunnel Configuration</h3>
+          <h3 class="text-sm font-semibold text-[var(--v-text)]">{t("tunnel.configTitle")}</h3>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>cloudflared Binary Path</span>
+            <span>{t("tunnel.binPath")}</span>
             <input
               class="v-input font-mono text-xs"
               type="text"
@@ -237,19 +237,23 @@ export function TunnelTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Tunnel Token (leave blank to keep existing)</span>
+            <span>{t("tunnel.tokenLabel")}</span>
             <input
               class="v-input font-mono text-xs"
               type="password"
               value={tokenInput()}
               onInput={(e) => setTokenInput(e.currentTarget.value)}
-              placeholder={props.tokenConfigured ? "•••••••• (configured)" : "Paste eyJh... token"}
+              placeholder={
+                props.tokenConfigured
+                  ? t("tunnel.tokenConfiguredPlaceholder")
+                  : t("tunnel.tokenEmptyPlaceholder")
+              }
             />
           </label>
         </div>
 
         <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-          <span>Extra Arguments (one per line, e.g. --protocol http2)</span>
+          <span>{t("tunnel.extraArgs")}</span>
           <textarea
             class="v-input font-mono text-xs min-h-20 resize-y"
             value={extraArgs()}
@@ -265,7 +269,7 @@ export function TunnelTab(props: Props) {
               checked={enabled()}
               onChange={(e) => setEnabled(e.currentTarget.checked)}
             />
-            <span>Auto-start tunnel when dev-bridge boots</span>
+            <span>{t("tunnel.autoStart")}</span>
           </label>
           <Show when={props.tokenConfigured}>
             <label class="flex items-center gap-2 cursor-pointer text-xs text-rose-700 dark:text-rose-400">
@@ -275,7 +279,7 @@ export function TunnelTab(props: Props) {
                 checked={clearToken()}
                 onChange={(e) => setClearToken(e.currentTarget.checked)}
               />
-              <span>Clear stored token</span>
+              <span>{t("tunnel.clearToken")}</span>
             </label>
           </Show>
         </div>
@@ -283,7 +287,7 @@ export function TunnelTab(props: Props) {
         <div class="flex items-center justify-end pt-2 border-t border-[var(--v-border)]">
           <button class="v-btn-primary" type="submit" disabled={busy()}>
             <span class="i-ri-save-line text-sm" />
-            <span>Save Tunnel Settings</span>
+            <span>{t("tunnel.saveSettings")}</span>
           </button>
         </div>
       </form>
@@ -292,11 +296,11 @@ export function TunnelTab(props: Props) {
       <section class="v-card p-4 sm:p-5 space-y-3">
         <div class="flex items-center gap-2">
           <span class="i-ri-terminal-line text-base text-[var(--v-text-secondary)]" />
-          <h3 class="text-sm font-semibold text-[var(--v-text)]">Recent cloudflared Logs</h3>
+          <h3 class="text-sm font-semibold text-[var(--v-text)]">{t("tunnel.recentLogsTitle")}</h3>
         </div>
         <Show
           when={(props.tunnel?.recent_logs.length ?? 0) > 0}
-          fallback={<p class="text-xs text-[var(--v-text-muted)]">No tunnel logs captured yet.</p>}
+          fallback={<p class="text-xs text-[var(--v-text-muted)]">{t("tunnel.noLogs")}</p>}
         >
           <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] p-3 text-xs font-mono text-[var(--v-text-secondary)] overflow-x-auto max-h-72 whitespace-pre-wrap break-words">
             {props.tunnel?.recent_logs.join("\n")}

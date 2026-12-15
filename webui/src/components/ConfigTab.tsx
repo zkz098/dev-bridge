@@ -1,5 +1,6 @@
 import { Show, createEffect, createSignal } from "solid-js";
 import { api, type AppConfig, type ApprovalMode, type ShellIsolationMode } from "../api";
+import { t } from "../i18n";
 
 interface Props {
   config: AppConfig | null;
@@ -129,6 +130,7 @@ export function ConfigTab(props: Props) {
             </div>
             <button
               type="button"
+              aria-label={t("common.close")}
               onClick={() => setBanner(null)}
               class="opacity-70 hover:opacity-100 bg-transparent border-0 cursor-pointer"
             >
@@ -144,22 +146,22 @@ export function ConfigTab(props: Props) {
           <div class="flex items-center gap-2">
             <span class="i-ri-folder-shield-2-line text-base text-[var(--v-text-secondary)]" />
             <h2 class="text-sm font-semibold text-[var(--v-text)]">
-              Runtime &amp; Security Configuration
+              {t("config.sectionRuntime")}
             </h2>
           </div>
           <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono bg-[var(--v-subtle)] text-[var(--v-text-muted)] border border-[var(--v-border)] max-w-full truncate">
             <span class="i-ri-file-code-line text-xs shrink-0" />
             <span class="truncate">
               {props.configPath
-                ? `Persists to ${props.configPath}`
-                : "In-memory only (no --config passed)"}
+                ? t("config.persistsTo", { path: props.configPath })
+                : t("config.inMemoryOnly")}
             </span>
           </span>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Workspace Root Directories (one per line)</span>
+            <span>{t("config.workspaces")}</span>
             <textarea
               class="v-input font-mono text-xs min-h-24 resize-y"
               value={workspaces()}
@@ -167,7 +169,7 @@ export function ConfigTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Allowed HTTP Host Headers (one per line)</span>
+            <span>{t("config.allowedHosts")}</span>
             <textarea
               class="v-input font-mono text-xs min-h-24 resize-y"
               value={allowedHosts()}
@@ -181,28 +183,26 @@ export function ConfigTab(props: Props) {
       <section class="v-card p-4 sm:p-5 space-y-4">
         <div class="flex items-center gap-2">
           <span class="i-ri-shield-keyhole-line text-base text-[var(--v-text-secondary)]" />
-          <h3 class="text-sm font-semibold text-[var(--v-text)]">Approval Policy</h3>
+          <h3 class="text-sm font-semibold text-[var(--v-text)]">
+            {t("config.sectionApproval")}
+          </h3>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Policy Tier</span>
+            <span>{t("config.policyTier")}</span>
             <select
               class="v-input text-xs"
               value={mode()}
               onChange={(e) => setMode(e.currentTarget.value as ApprovalMode)}
             >
-              <option value="auto_approve">auto_approve (approve all sandboxed ops)</option>
-              <option value="shell_and_overwrite">
-                shell_and_overwrite (prompt on shell &amp; overwrite)
-              </option>
-              <option value="all_mutations">
-                all_mutations (prompt on write, edit, and shell)
-              </option>
+              <option value="auto_approve">{t("config.modeAutoApprove")}</option>
+              <option value="shell_and_overwrite">{t("config.modeShellAndOverwrite")}</option>
+              <option value="all_mutations">{t("config.modeAllMutations")}</option>
             </select>
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Approval Wait Timeout (seconds, 5–90)</span>
+            <span>{t("config.approvalTimeout")}</span>
             <input
               class="v-input text-xs tabular-nums"
               type="number"
@@ -221,12 +221,12 @@ export function ConfigTab(props: Props) {
             checked={readOnly()}
             onChange={(e) => setReadOnly(e.currentTarget.checked)}
           />
-          <span>Read-only emergency lock (blocks all writes, edits, and shell execution)</span>
+          <span>{t("config.readOnlyLock")}</span>
         </label>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Shell Auto-Allow Prefixes (one per line)</span>
+            <span>{t("config.shellAllowPrefixes")}</span>
             <textarea
               class="v-input font-mono text-xs min-h-24 resize-y"
               value={shellAllow()}
@@ -234,7 +234,7 @@ export function ConfigTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Shell Deny Prefixes / Phrases (one per line)</span>
+            <span>{t("config.shellDenyPrefixes")}</span>
             <textarea
               class="v-input font-mono text-xs min-h-24 resize-y"
               value={shellDeny()}
@@ -249,13 +249,13 @@ export function ConfigTab(props: Props) {
         <div class="flex items-center gap-2">
           <span class="i-ri-terminal-line text-base text-[var(--v-text-secondary)]" />
           <h3 class="text-sm font-semibold text-[var(--v-text)]">
-            Shell Execution &amp; Env Scrubbing
+            {t("config.sectionShell")}
           </h3>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Default Sync Wait (secs)</span>
+            <span>{t("config.defaultSyncWait")}</span>
             <input
               class="v-input text-xs tabular-nums"
               type="number"
@@ -266,7 +266,7 @@ export function ConfigTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Max Sync Wait (secs)</span>
+            <span>{t("config.maxSyncWait")}</span>
             <input
               class="v-input text-xs tabular-nums"
               type="number"
@@ -277,7 +277,7 @@ export function ConfigTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Max Output Bytes per Stream</span>
+            <span>{t("config.maxOutputBytes")}</span>
             <input
               class="v-input text-xs tabular-nums"
               type="number"
@@ -288,7 +288,7 @@ export function ConfigTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Max Tracked Tasks</span>
+            <span>{t("config.maxTrackedTasks")}</span>
             <input
               class="v-input text-xs tabular-nums"
               type="number"
@@ -299,7 +299,7 @@ export function ConfigTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Max Task Runtime (secs, 0 = unlimited)</span>
+            <span>{t("config.maxTaskRuntime")}</span>
             <input
               class="v-input text-xs tabular-nums"
               type="number"
@@ -310,7 +310,7 @@ export function ConfigTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Completed Task TTL (secs, 0 = disabled)</span>
+            <span>{t("config.completedTaskTtl")}</span>
             <input
               class="v-input text-xs tabular-nums"
               type="number"
@@ -323,7 +323,7 @@ export function ConfigTab(props: Props) {
         </div>
 
         <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-          <span>Scrubbed Env Var Prefixes (one per line)</span>
+          <span>{t("config.scrubEnvPrefixes")}</span>
           <textarea
             class="v-input font-mono text-xs min-h-20 resize-y"
             value={scrubPrefixes()}
@@ -333,15 +333,15 @@ export function ConfigTab(props: Props) {
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Shell OS Isolation Backend</span>
+            <span>{t("config.isolationBackend")}</span>
             <select
               class="v-input text-xs"
               value={isolation()}
               onChange={(e) => setIsolation(e.currentTarget.value as ShellIsolationMode)}
             >
-              <option value="none">none (standard sh -c)</option>
-              <option value="landlock">landlock (Linux kernel LSM)</option>
-              <option value="bwrap">bwrap (bubblewrap namespaces)</option>
+              <option value="none">{t("config.isolationNone")}</option>
+              <option value="landlock">{t("config.isolationLandlock")}</option>
+              <option value="bwrap">{t("config.isolationBwrap")}</option>
             </select>
           </label>
           <label class="flex items-center gap-2.5 px-3 py-2.5 rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)]/60 cursor-pointer text-xs text-[var(--v-text)]">
@@ -351,7 +351,7 @@ export function ConfigTab(props: Props) {
               checked={isolationFailClosed()}
               onChange={(e) => setIsolationFailClosed(e.currentTarget.checked)}
             />
-            <span>Fail closed if isolation cannot be enforced</span>
+            <span>{t("config.isolationFailClosed")}</span>
           </label>
         </div>
       </section>
@@ -361,13 +361,13 @@ export function ConfigTab(props: Props) {
         <div class="flex items-center gap-2">
           <span class="i-ri-file-lock-line text-base text-[var(--v-text-secondary)]" />
           <h3 class="text-sm font-semibold text-[var(--v-text)]">
-            Sensitive Path Protection (Sandbox Globs)
+            {t("config.sectionSandbox")}
           </h3>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Deny Globs (one per line)</span>
+            <span>{t("config.denyGlobs")}</span>
             <textarea
               class="v-input font-mono text-xs min-h-24 resize-y"
               value={denyGlobs()}
@@ -375,7 +375,7 @@ export function ConfigTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Allow Exemptions (one per line)</span>
+            <span>{t("config.allowGlobs")}</span>
             <textarea
               class="v-input font-mono text-xs min-h-24 resize-y"
               value={allowGlobs()}
@@ -387,7 +387,7 @@ export function ConfigTab(props: Props) {
         <div class="flex items-center justify-end pt-2 border-t border-[var(--v-border)]">
           <button class="v-btn-primary" type="submit" disabled={saving()}>
             <span class="i-ri-check-line text-sm" />
-            <span>{saving() ? "Applying..." : "Apply & Hot-Reload"}</span>
+            <span>{saving() ? t("config.applying") : t("config.applyHotReload")}</span>
           </button>
         </div>
       </section>

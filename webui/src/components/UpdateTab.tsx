@@ -1,5 +1,6 @@
 import { Show, createEffect, createSignal } from "solid-js";
 import { api, type AppConfig, type UpdateStatusSnapshot } from "../api";
+import { t, updateStateLabel } from "../i18n";
 
 interface Props {
   config: AppConfig | null;
@@ -120,6 +121,7 @@ export function UpdateTab(props: Props) {
             </div>
             <button
               type="button"
+              aria-label={t("common.close")}
               onClick={() => setBanner(null)}
               class="opacity-70 hover:opacity-100 bg-transparent border-0 cursor-pointer"
             >
@@ -134,19 +136,17 @@ export function UpdateTab(props: Props) {
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="i-ri-refresh-line text-base text-[var(--v-text-secondary)]" />
-            <h2 class="text-sm font-semibold text-[var(--v-text)]">
-              Self-Update (sigilup Ed25519 + ML-DSA-65)
-            </h2>
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">{t("update.title")}</h2>
             <Show when={props.update}>
               {(u) => (
                 <>
                   <span class="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
-                    Current: v{u().current_version}
+                    {t("update.currentVersion", { version: u().current_version })}
                   </span>
                   <span
                     class={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${stateBadgeStyle()}`}
                   >
-                    {u().state}
+                    {updateStateLabel(u().state)}
                   </span>
                   <span
                     class={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
@@ -155,7 +155,7 @@ export function UpdateTab(props: Props) {
                         : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20"
                     }`}
                   >
-                    {u().pins_configured ? "Pins Configured" : "No Pins File"}
+                    {u().pins_configured ? t("update.pinsConfigured") : t("update.noPinsFile")}
                   </span>
                 </>
               )}
@@ -170,7 +170,7 @@ export function UpdateTab(props: Props) {
               onClick={() => void runAction(api.checkUpdate)}
             >
               <span class="i-ri-search-eye-line text-sm" />
-              <span>Check for Updates</span>
+              <span>{t("update.checkButton")}</span>
             </button>
             <button
               type="button"
@@ -183,11 +183,11 @@ export function UpdateTab(props: Props) {
               onClick={() => void runAction(api.applyUpdate)}
             >
               <span class="i-ri-download-cloud-2-line text-sm" />
-              <span>Download &amp; Install</span>
+              <span>{t("update.downloadInstall")}</span>
             </button>
             <button type="button" class="v-btn" disabled={busy()} onClick={props.onRefresh}>
               <span class="i-ri-refresh-line text-xs" />
-              <span>Refresh</span>
+              <span>{t("common.refresh")}</span>
             </button>
           </div>
         </div>
@@ -205,9 +205,11 @@ export function UpdateTab(props: Props) {
           <div class="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-3 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
             <span class="i-ri-checkbox-circle-line text-base shrink-0" />
             <span>
-              Verified update v{props.update?.available_version} installed! Restart the{" "}
-              <code class="font-mono font-semibold">dev-bridge</code> process to activate the new
-              version.
+              {t("update.installedBefore", {
+                version: props.update?.available_version ?? "",
+              })}
+              <code class="font-mono font-semibold">dev-bridge</code>
+              {t("update.installedAfter")}
             </span>
           </div>
         </Show>
@@ -220,7 +222,9 @@ export function UpdateTab(props: Props) {
         >
           <div class="rounded-xl border border-sky-500/25 bg-sky-500/8 px-3.5 py-3 text-xs space-y-1">
             <div class="font-semibold text-[var(--v-text)]">
-              Available: v{props.update?.available_version}
+              {t("update.availableVersion", {
+                version: props.update?.available_version ?? "",
+              })}
               <Show when={props.update?.asset_size}>
                 {(sz) => (
                   <span class="font-normal text-[var(--v-text-secondary)] tabular-nums">
@@ -243,7 +247,7 @@ export function UpdateTab(props: Props) {
         <Show when={props.update?.state === "downloading"}>
           <div class="space-y-2 pt-1">
             <div class="flex items-center justify-between text-xs text-[var(--v-text-secondary)]">
-              <span>Downloading &amp; verifying BLAKE3 + SHA-512...</span>
+              <span>{t("update.downloadingProgress")}</span>
               <span class="tabular-nums font-mono text-[11px]">
                 {formatBytes(props.update?.downloaded_bytes ?? 0)}
                 {props.update?.total_bytes
@@ -265,13 +269,11 @@ export function UpdateTab(props: Props) {
       <form class="v-card p-4 sm:p-5 space-y-4" onSubmit={saveConfig}>
         <div class="flex items-center gap-2">
           <span class="i-ri-shield-star-line text-base text-[var(--v-text-secondary)]" />
-          <h3 class="text-sm font-semibold text-[var(--v-text)]">
-            Update Source &amp; Trust Root
-          </h3>
+          <h3 class="text-sm font-semibold text-[var(--v-text)]">{t("update.sourceTitle")}</h3>
         </div>
 
         <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-          <span>Signed Manifest URL (latest.hsig.json)</span>
+          <span>{t("update.manifestUrl")}</span>
           <input
             class="v-input font-mono text-xs"
             type="text"
@@ -282,7 +284,7 @@ export function UpdateTab(props: Props) {
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>sigilup-pins.json Path (Trust Root)</span>
+            <span>{t("update.pinsFilePath")}</span>
             <input
               class="v-input font-mono text-xs"
               type="text"
@@ -292,7 +294,7 @@ export function UpdateTab(props: Props) {
             />
           </label>
           <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-            <span>Anti-Rollback Epoch File Path (optional)</span>
+            <span>{t("update.epochFilePath")}</span>
             <input
               class="v-input font-mono text-xs"
               type="text"
@@ -304,7 +306,7 @@ export function UpdateTab(props: Props) {
         </div>
 
         <label class="flex flex-col gap-1.5 text-xs text-[var(--v-text-secondary)]">
-          <span>Allowed Download URL Prefixes (one per line)</span>
+          <span>{t("update.allowedPrefixes")}</span>
           <textarea
             class="v-input font-mono text-xs min-h-24 resize-y"
             value={prefixes()}
@@ -315,7 +317,7 @@ export function UpdateTab(props: Props) {
         <div class="flex items-center justify-end pt-2 border-t border-[var(--v-border)]">
           <button class="v-btn-primary" type="submit" disabled={busy()}>
             <span class="i-ri-save-line text-sm" />
-            <span>Save Update Settings</span>
+            <span>{t("update.saveSettings")}</span>
           </button>
         </div>
       </form>

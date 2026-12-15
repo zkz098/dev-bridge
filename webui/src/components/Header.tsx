@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import type { StatusResponse, TunnelStateKind } from "../api";
+import { t, toggleLocale } from "../i18n";
 import { theme, toggleTheme } from "../theme";
 import { NAV_ITEMS, type TabKey } from "./nav";
 
@@ -50,7 +51,11 @@ export function Header(props: HeaderProps) {
                   ? "bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/25"
                   : "bg-amber-500/10 text-amber-700 border-amber-500/25 dark:text-amber-400 dark:border-amber-500/30"
               }`}
-              title={props.sseConnected ? "Live SSE stream connected" : "Reconnecting SSE stream"}
+              title={
+                props.sseConnected
+                  ? t("header.sseConnectedTitle")
+                  : t("header.sseReconnectingTitle")
+              }
             >
               <span class="relative flex h-1.5 w-1.5">
                 <Show when={props.sseConnected}>
@@ -63,7 +68,9 @@ export function Header(props: HeaderProps) {
                 />
               </span>
               <span class="hidden sm:inline">
-                {props.sseConnected ? "Live SSE" : "Reconnecting"}
+                {props.sseConnected
+                  ? t("header.sseConnected")
+                  : t("header.sseReconnecting")}
               </span>
             </span>
           </div>
@@ -71,7 +78,7 @@ export function Header(props: HeaderProps) {
 
         {/* Desktop Segmented Navigation */}
         <nav
-          aria-label="Primary Navigation"
+          aria-label={t("nav.primaryAria")}
           class="hidden lg:flex items-center gap-0.5 xl:gap-1 p-1 rounded-xl bg-[var(--v-subtle)] border border-[var(--v-border)] shrink-0"
         >
           <For each={NAV_ITEMS}>
@@ -88,7 +95,7 @@ export function Header(props: HeaderProps) {
                   }`}
                 >
                   <span class={`${item.icon} text-sm shrink-0`} />
-                  <span>{item.label}</span>
+                  <span>{t(item.labelKey)}</span>
                   <Show when={item.key === "approvals" && props.pendingCount > 0}>
                     <span class="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-semibold tabular-nums bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25">
                       {props.pendingCount}
@@ -111,7 +118,7 @@ export function Header(props: HeaderProps) {
           </For>
         </nav>
 
-        {/* Right Controls: Read-Only Lock + Auth Pill + Theme */}
+        {/* Right Controls: Read-Only Lock + Auth Pill + Language + Theme */}
         <div class="flex items-center gap-2 shrink-0">
           <Show when={props.hasConfig}>
             <button
@@ -119,8 +126,8 @@ export function Header(props: HeaderProps) {
               onClick={props.onToggleReadOnly}
               title={
                 props.readOnly
-                  ? "Read-Only lock is ON — click to allow mutations"
-                  : "Click to engage Read-Only emergency lock"
+                  ? t("header.readOnlyOnTitle")
+                  : t("header.readOnlyOffTitle")
               }
               class={`h-8 px-2.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-all duration-150 active:scale-[0.97] ${
                 props.readOnly
@@ -134,7 +141,7 @@ export function Header(props: HeaderProps) {
                 }`}
               />
               <span class="hidden sm:inline">
-                {props.readOnly ? "Read-Only: ON" : "Read-Only: OFF"}
+                {props.readOnly ? t("header.readOnlyOn") : t("header.readOnlyOff")}
               </span>
             </button>
           </Show>
@@ -142,7 +149,7 @@ export function Header(props: HeaderProps) {
           <Show when={props.status}>
             {(s) => (
               <span
-                title={`Signed in as ${s().user}`}
+                title={t("header.signedInAs", { user: s().user })}
                 class={`hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-medium border whitespace-nowrap ${
                   s().auth_enabled
                     ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20"
@@ -154,19 +161,38 @@ export function Header(props: HeaderProps) {
                     s().auth_enabled ? "i-ri-shield-keyhole-line" : "i-ri-alert-line"
                   }`}
                 />
-                <span>{s().auth_enabled ? "CF Access" : "Local"}</span>
+                <span>
+                  {s().auth_enabled ? t("common.authCfAccess") : t("common.authLocal")}
+                </span>
               </span>
             )}
           </Show>
 
           <button
             type="button"
+            onClick={toggleLocale}
+            aria-label={t("header.toggleLangAria")}
+            title={t("header.switchLangTitle")}
+            class="h-8 px-2 rounded-lg border border-[var(--v-border)] bg-[var(--v-surface)] hover:bg-[var(--v-subtle)] hover:border-[var(--v-border-hover)] text-[var(--v-text-secondary)] hover:text-[var(--v-text)] flex items-center justify-center gap-1 text-xs font-medium whitespace-nowrap cursor-pointer transition-all duration-150 active:scale-[0.95]"
+          >
+            <span class="i-ri-translate-2 text-sm shrink-0" />
+            <span>{t("header.langButtonLabel")}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={toggleTheme}
-            aria-label="Toggle theme"
-            title={theme() === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            aria-label={t("header.toggleThemeAria")}
+            title={
+              theme() === "dark" ? t("header.switchToLight") : t("header.switchToDark")
+            }
             class="h-8 w-8 rounded-lg border border-[var(--v-border)] bg-[var(--v-surface)] hover:bg-[var(--v-subtle)] hover:border-[var(--v-border-hover)] text-[var(--v-text-secondary)] hover:text-[var(--v-text)] flex items-center justify-center cursor-pointer transition-all duration-150 active:scale-[0.95]"
           >
-            <span class={theme() === "dark" ? "i-ri-sun-line text-sm" : "i-ri-moon-clear-line text-sm"} />
+            <span
+              class={
+                theme() === "dark" ? "i-ri-sun-line text-sm" : "i-ri-moon-clear-line text-sm"
+              }
+            />
           </button>
         </div>
       </div>

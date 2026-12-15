@@ -1,3 +1,5 @@
+import type { MessageKey } from "../i18n";
+
 export type TabKey =
   | "approvals"
   | "config"
@@ -9,16 +11,16 @@ export type TabKey =
 
 export interface NavItem {
   key: TabKey;
-  label: string;
+  labelKey: MessageKey;
   icon: string;
 }
 
 export const NAV_ITEMS: NavItem[] = [
-  { key: "approvals", label: "Approvals", icon: "i-ri-shield-check-line" },
-  { key: "config", label: "Config", icon: "i-ri-settings-3-line" },
-  { key: "tunnel", label: "Tunnel", icon: "i-ri-global-line" },
-  { key: "tasks", label: "Tasks", icon: "i-ri-terminal-box-line" },
-  { key: "audit", label: "Audit", icon: "i-ri-history-line" },
-  { key: "logs", label: "Logs", icon: "i-ri-file-list-3-line" },
-  { key: "update", label: "Update", icon: "i-ri-refresh-line" },
+  { key: "approvals", labelKey: "nav.approvals", icon: "i-ri-shield-check-line" },
+  { key: "config", labelKey: "nav.config", icon: "i-ri-settings-3-line" },
+  { key: "tunnel", labelKey: "nav.tunnel", icon: "i-ri-global-line" },
+  { key: "tasks", labelKey: "nav.tasks", icon: "i-ri-terminal-box-line" },
+  { key: "audit", labelKey: "nav.audit", icon: "i-ri-history-line" },
+  { key: "logs", labelKey: "nav.logs", icon: "i-ri-file-list-3-line" },
+  { key: "update", labelKey: "nav.update", icon: "i-ri-refresh-line" },
 ];

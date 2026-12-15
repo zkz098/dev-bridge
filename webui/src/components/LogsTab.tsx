@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { LogEntry } from "../api";
+import { formatTime, t } from "../i18n";
 
 interface Props {
   entries: LogEntry[];
@@ -42,7 +43,7 @@ export function LogsTab(props: Props) {
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-2">
             <span class="i-ri-file-list-3-line text-base text-[var(--v-text-secondary)]" />
-            <h2 class="text-sm font-semibold text-[var(--v-text)]">System Logs</h2>
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">{t("logs.title")}</h2>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
               {filtered().length}
             </span>
@@ -54,11 +55,11 @@ export function LogsTab(props: Props) {
               value={props.level}
               onChange={(e) => props.onLevelChange(e.currentTarget.value)}
             >
-              <option value="ALL">ALL</option>
-              <option value="DEBUG">DEBUG+</option>
-              <option value="INFO">INFO+</option>
-              <option value="WARN">WARN+</option>
-              <option value="ERROR">ERROR</option>
+              <option value="ALL">{t("logs.levelAll")}</option>
+              <option value="DEBUG">{t("logs.levelDebug")}</option>
+              <option value="INFO">{t("logs.levelInfo")}</option>
+              <option value="WARN">{t("logs.levelWarn")}</option>
+              <option value="ERROR">{t("logs.levelError")}</option>
             </select>
             <div class="relative flex-1 sm:w-56">
               <span class="i-ri-search-line text-xs text-[var(--v-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -67,12 +68,12 @@ export function LogsTab(props: Props) {
                 class="v-input pl-8 h-8 text-xs"
                 value={filter()}
                 onInput={(e) => setFilter(e.currentTarget.value)}
-                placeholder="Filter target or message..."
+                placeholder={t("logs.filterPlaceholder")}
               />
             </div>
             <button type="button" class="v-btn" onClick={props.onRefresh}>
               <span class="i-ri-refresh-line text-xs" />
-              <span>Refresh</span>
+              <span>{t("common.refresh")}</span>
             </button>
           </div>
         </div>
@@ -81,7 +82,7 @@ export function LogsTab(props: Props) {
           when={filtered().length > 0}
           fallback={
             <p class="text-xs text-[var(--v-text-muted)] py-6 text-center">
-              No system logs captured at this level.
+              {t("logs.empty")}
             </p>
           }
         >
@@ -89,10 +90,16 @@ export function LogsTab(props: Props) {
             <table class="w-full border-collapse text-xs">
               <thead>
                 <tr class="bg-[var(--v-subtle)] text-[var(--v-text-muted)] border-b border-[var(--v-border)]">
-                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Time</th>
-                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Level</th>
-                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Target</th>
-                  <th class="text-left font-medium px-3 py-2.5">Message</th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("logs.colTime")}
+                  </th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("logs.colLevel")}
+                  </th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("logs.colTarget")}
+                  </th>
+                  <th class="text-left font-medium px-3 py-2.5">{t("logs.colMessage")}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-[var(--v-border)]">
@@ -100,7 +107,7 @@ export function LogsTab(props: Props) {
                   {(entry) => (
                     <tr class="hover:bg-[var(--v-subtle)]/60 transition-colors">
                       <td class="px-3 py-2 text-[var(--v-text-muted)] tabular-nums whitespace-nowrap align-top">
-                        {new Date(entry.timestamp).toLocaleTimeString()}
+                        {formatTime(entry.timestamp)}
                       </td>
                       <td class="px-3 py-2 whitespace-nowrap align-top">
                         <span

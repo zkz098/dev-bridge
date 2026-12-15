@@ -1,5 +1,6 @@
 import { For, Show, createSignal } from "solid-js";
 import { api, type TaskSnapshot } from "../api";
+import { t, taskStatusLabel } from "../i18n";
 
 interface Props {
   tasks: TaskSnapshot[];
@@ -39,14 +40,14 @@ export function TasksTab(props: Props) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <span class="i-ri-terminal-box-line text-base text-[var(--v-text-secondary)]" />
-            <h2 class="text-sm font-semibold text-[var(--v-text)]">Shell Tasks</h2>
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">{t("tasks.title")}</h2>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
               {props.tasks.length}
             </span>
           </div>
           <button type="button" class="v-btn" onClick={props.onRefresh}>
             <span class="i-ri-refresh-line text-xs" />
-            <span>Refresh</span>
+            <span>{t("common.refresh")}</span>
           </button>
         </div>
 
@@ -66,10 +67,8 @@ export function TasksTab(props: Props) {
               <div class="w-10 h-10 rounded-full bg-[var(--v-subtle)] text-[var(--v-text-muted)] flex items-center justify-center mx-auto mb-2.5 border border-[var(--v-border)]">
                 <span class="i-ri-terminal-box-line text-xl" />
               </div>
-              <p class="text-sm font-medium text-[var(--v-text)]">No shell tasks recorded yet</p>
-              <p class="text-xs text-[var(--v-text-muted)] mt-1">
-                Background and completed command outputs will appear here.
-              </p>
+              <p class="text-sm font-medium text-[var(--v-text)]">{t("tasks.emptyTitle")}</p>
+              <p class="text-xs text-[var(--v-text-muted)] mt-1">{t("tasks.emptyDesc")}</p>
             </div>
           }
         >
@@ -88,16 +87,16 @@ export function TasksTab(props: Props) {
                             <span class="relative inline-flex rounded-full h-1.5 w-1.5 bg-amber-500" />
                           </span>
                         </Show>
-                        <span>{task.status}</span>
+                        <span>{taskStatusLabel(task.status)}</span>
                       </span>
                       <Show when={task.exit_code !== null}>
                         <span class="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
-                          exit {task.exit_code}
+                          {t("tasks.exitCode", { code: task.exit_code! })}
                         </span>
                       </Show>
                       <Show when={task.truncated}>
                         <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
-                          tail ({task.dropped_bytes}B dropped)
+                          {t("tasks.truncatedTail", { bytes: task.dropped_bytes })}
                         </span>
                       </Show>
                       <code class="text-[11px] font-mono text-[var(--v-text-muted)]">
@@ -113,7 +112,7 @@ export function TasksTab(props: Props) {
                         onClick={() => void kill(task.task_id)}
                       >
                         <span class="i-ri-stop-circle-line text-sm" />
-                        <span>Kill Task</span>
+                        <span>{t("tasks.killTask")}</span>
                       </button>
                     </Show>
                   </div>

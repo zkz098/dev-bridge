@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { api, type AuditEntry } from "../api";
+import { formatTime, t } from "../i18n";
 
 interface Props {
   entries: AuditEntry[];
@@ -25,14 +26,24 @@ export function AuditTab(props: Props) {
 
   const handleRollback = async (entry: AuditEntry) => {
     if (!entry.rollback_id) return;
-    if (!window.confirm(`Rollback ${entry.tool} (${entry.summary})?`)) return;
+    if (
+      !window.confirm(
+        t("audit.confirmRollback", { tool: entry.tool, summary: entry.summary }),
+      )
+    ) {
+      return;
+    }
     setBusyId(entry.rollback_id);
     setBanner(null);
     try {
       const res = await api.rollbackAudit(entry.rollback_id);
       setBanner({
         kind: "success",
-        text: `Rolled back ${res.tool}: restored ${res.restored.length} file(s), removed ${res.removed.length} file(s).`,
+        text: t("audit.rollbackSuccess", {
+          tool: res.tool,
+          restored: res.restored.length,
+          removed: res.removed.length,
+        }),
       });
       props.onRefresh();
     } catch (err) {
@@ -48,7 +59,7 @@ export function AuditTab(props: Props) {
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-2">
             <span class="i-ri-history-line text-base text-[var(--v-text-secondary)]" />
-            <h2 class="text-sm font-semibold text-[var(--v-text)]">Audit Log</h2>
+            <h2 class="text-sm font-semibold text-[var(--v-text)]">{t("audit.title")}</h2>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-[var(--v-subtle)] text-[var(--v-text-secondary)] border border-[var(--v-border)]">
               {filtered().length}
             </span>
@@ -62,12 +73,12 @@ export function AuditTab(props: Props) {
                 class="v-input pl-8 h-8 text-xs"
                 value={filter()}
                 onInput={(e) => setFilter(e.currentTarget.value)}
-                placeholder="Filter tool, actor, summary..."
+                placeholder={t("audit.filterPlaceholder")}
               />
             </div>
             <button type="button" class="v-btn" onClick={props.onRefresh}>
               <span class="i-ri-refresh-line text-xs" />
-              <span>Refresh</span>
+              <span>{t("common.refresh")}</span>
             </button>
           </div>
         </div>
@@ -84,6 +95,7 @@ export function AuditTab(props: Props) {
               <span>{b().text}</span>
               <button
                 type="button"
+                aria-label={t("common.close")}
                 onClick={() => setBanner(null)}
                 class="opacity-70 hover:opacity-100 bg-transparent border-0 cursor-pointer"
               >
@@ -97,7 +109,7 @@ export function AuditTab(props: Props) {
           when={filtered().length > 0}
           fallback={
             <p class="text-xs text-[var(--v-text-muted)] py-6 text-center">
-              No audit entries match.
+              {t("audit.empty")}
             </p>
           }
         >
@@ -105,13 +117,25 @@ export function AuditTab(props: Props) {
             <table class="w-full border-collapse text-xs">
               <thead>
                 <tr class="bg-[var(--v-subtle)] text-[var(--v-text-muted)] border-b border-[var(--v-border)]">
-                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Time</th>
-                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Actor</th>
-                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Tool</th>
-                  <th class="text-left font-medium px-3 py-2.5">Summary</th>
-                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Outcome</th>
-                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">Duration</th>
-                  <th class="text-right font-medium px-3 py-2.5 whitespace-nowrap">Action</th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("audit.colTime")}
+                  </th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("audit.colActor")}
+                  </th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("audit.colTool")}
+                  </th>
+                  <th class="text-left font-medium px-3 py-2.5">{t("audit.colSummary")}</th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("audit.colOutcome")}
+                  </th>
+                  <th class="text-left font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("audit.colDuration")}
+                  </th>
+                  <th class="text-right font-medium px-3 py-2.5 whitespace-nowrap">
+                    {t("audit.colAction")}
+                  </th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-[var(--v-border)]">
@@ -119,7 +143,7 @@ export function AuditTab(props: Props) {
                   {(entry) => (
                     <tr class="hover:bg-[var(--v-subtle)]/60 transition-colors">
                       <td class="px-3 py-2.5 text-[var(--v-text-muted)] tabular-nums whitespace-nowrap">
-                        {new Date(entry.timestamp).toLocaleTimeString()}
+                        {formatTime(entry.timestamp)}
                       </td>
                       <td class="px-3 py-2.5 font-mono text-[11px] text-[var(--v-text-secondary)] whitespace-nowrap">
                         {entry.actor}
@@ -151,7 +175,7 @@ export function AuditTab(props: Props) {
                               when={!entry.rolled_back}
                               fallback={
                                 <span class="px-2 py-0.5 rounded-full text-[11px] bg-[var(--v-subtle)] text-[var(--v-text-muted)] border border-[var(--v-border)]">
-                                  rolled back
+                                  {t("audit.rolledBack")}
                                 </span>
                               }
                             >
@@ -163,7 +187,9 @@ export function AuditTab(props: Props) {
                               >
                                 <span class="i-ri-arrow-go-back-line text-xs" />
                                 <span>
-                                  {busyId() === rbId() ? "Rolling back..." : "Rollback"}
+                                  {busyId() === rbId()
+                                    ? t("audit.rollingBack")
+                                    : t("audit.rollback")}
                                 </span>
                               </button>
                             </Show>
