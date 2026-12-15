@@ -297,7 +297,7 @@ impl DevBridgeServer {
             &params,
         )
         .await
-        .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
+        .and_then(|snap| serde_json::to_string(&snap).map_err(|e| e.to_string()));
         self.record_audit(&actor, "run_command", &summary, &res, started, None)
             .await;
         to_tool_result(res)
@@ -314,7 +314,7 @@ impl DevBridgeServer {
         let started = Instant::now();
         let res = get_command_status_impl(&self.state.tasks, &params)
             .await
-            .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
+            .and_then(|snap| serde_json::to_string(&snap).map_err(|e| e.to_string()));
         self.record_audit(&actor, "get_command_status", &summary, &res, started, None)
             .await;
         to_tool_result(res)
@@ -336,7 +336,7 @@ impl DevBridgeServer {
             &params,
         )
         .await
-        .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
+        .and_then(|snap| serde_json::to_string(&snap).map_err(|e| e.to_string()));
         self.record_audit(&actor, "kill_command", &summary, &res, started, None)
             .await;
         to_tool_result(res)
@@ -374,7 +374,7 @@ impl DevBridgeServer {
         let sandbox = self.state.sandbox.read().await.clone();
         let res = git_diff_impl(&sandbox, &params)
             .await
-            .and_then(|out| serde_json::to_string_pretty(&out).map_err(|e| e.to_string()));
+            .and_then(|out| serde_json::to_string(&out).map_err(|e| e.to_string()));
         self.record_audit(&actor, "git_diff", &summary, &res, started, None)
             .await;
         to_tool_result(res)

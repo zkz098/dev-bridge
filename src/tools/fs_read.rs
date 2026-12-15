@@ -1,10 +1,14 @@
-use std::io::Read;
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::Engine;
 use globset::Glob;
-use ignore::WalkBuilder;
-use regex::Regex;
+use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
+use ignore::{WalkBuilder, WalkState};
 use rmcp::schemars;
 use serde::Deserialize;
 
@@ -13,6 +17,7 @@ use crate::sandbox::WorkspaceSandbox;
 const DEFAULT_MAX_READ_BYTES: usize = 65_536;
 const HARD_MAX_READ_BYTES: usize = 512 * 1024;
 const MAX_IMAGE_READ_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_SEARCH_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8192;
 
 /// Output returned by [`read_file_impl`] supporting UTF-8 text and multimodal images.
@@ -120,7 +125,7 @@ fn read_file_sync(
         .map_err(|e| format!("failed to read file: {e}"))?;
 
     if let Some(mime) = detect_supported_image_mime(path, &head[..n]) {
-        return read_image_sync(path, mime, meta.len());
+        return read_image_sync(path, &head[..n], file, mime, meta.len());
     }
 
     if head[..n].contains(&0) {
@@ -133,22 +138,36 @@ fn read_file_sync(
         ));
     }
 
-    let content =
-        std::fs::read_to_string(path).map_err(|e| format!("file is not valid UTF-8 text: {e}"))?;
-    let mut out = String::new();
+    let mut reader = BufReader::new(Cursor::new(&head[..n]).chain(file));
+    let mut out = String::with_capacity(max_bytes.min(meta.len() as usize).min(65_536));
+    let mut line_buf = String::new();
+    let mut formatted = String::new();
     let mut truncated = false;
     let mut total_lines = 0usize;
 
-    for (idx, line) in content.lines().enumerate() {
-        let line_no = idx + 1;
+    loop {
+        line_buf.clear();
+        let bytes_read = reader
+            .read_line(&mut line_buf)
+            .map_err(|e| format!("file is not valid UTF-8 text: {e}"))?;
+        if bytes_read == 0 {
+            break;
+        }
+        let line_no = total_lines + 1;
         total_lines = line_no;
         if line_no < start_line {
             continue;
         }
         if end_line.is_some_and(|end| line_no > end) {
-            continue;
+            break;
         }
-        let formatted = format!("{line_no:>5} | {line}\n");
+        let line = line_buf
+            .strip_suffix('\n')
+            .unwrap_or(&line_buf);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+
+        formatted.clear();
+        let _ = writeln!(&mut formatted, "{line_no:>5} | {line}");
         if out.len() + formatted.len() > max_bytes {
             truncated = true;
             break;
@@ -167,14 +186,23 @@ fn read_file_sync(
     Ok(ReadFileOutput::Text(out))
 }
 
-fn read_image_sync(path: &Path, mime: &'static str, size: u64) -> Result<ReadFileOutput, String> {
+fn read_image_sync(
+    path: &Path,
+    head: &[u8],
+    mut rest: std::fs::File,
+    mime: &'static str,
+    size: u64,
+) -> Result<ReadFileOutput, String> {
     if size > MAX_IMAGE_READ_BYTES {
         return Err(format!(
             "image `{}` is too large ({size} bytes; max {MAX_IMAGE_READ_BYTES} bytes)",
             path.display()
         ));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("failed to read image: {e}"))?;
+    let mut bytes = Vec::with_capacity(size as usize);
+    bytes.extend_from_slice(head);
+    rest.read_to_end(&mut bytes)
+        .map_err(|e| format!("failed to read image: {e}"))?;
     let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(ReadFileOutput::Image {
         mime_type: mime.to_string(),
@@ -236,11 +264,13 @@ fn list_dir_sync(
         return Err(format!("`{}` is not a directory", root.display()));
     }
     let mut entries = Vec::new();
+    let filter_sandbox = sandbox.clone();
     let walker = WalkBuilder::new(root)
         .max_depth(Some(max_depth))
         .hidden(!include_hidden)
         .git_ignore(true)
         .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(move |entry| entry.depth() == 0 || !filter_sandbox.is_denied(entry.path()))
         .build();
 
     for result in walker {
@@ -248,11 +278,15 @@ fn list_dir_sync(
             continue;
         };
         let path = entry.path();
-        if path == root || sandbox.is_denied(path) {
+        if path == root {
             continue;
         }
         let rel = path.strip_prefix(root).unwrap_or(path);
-        let suffix = if path.is_dir() { "/" } else { "" };
+        let suffix = if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+            "/"
+        } else {
+            ""
+        };
         entries.push(format!("{}{}", rel.display(), suffix));
         if entries.len() >= 500 {
             entries.push("... [truncated at 500 entries]".to_string());
@@ -297,46 +331,91 @@ fn glob_files_sync(
     if !root.is_dir() {
         return Err(format!("`{}` is not a directory", root.display()));
     }
-    let mut matches = Vec::new();
+    let matches = Mutex::new(Vec::<String>::new());
+    let found_count = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
+    let filter_sandbox = sandbox.clone();
+
     let walker = WalkBuilder::new(root)
         .hidden(!include_hidden)
         .git_ignore(true)
-        .sort_by_file_name(|a, b| a.cmp(b))
-        .build();
+        .filter_entry(move |entry| entry.depth() == 0 || !filter_sandbox.is_denied(entry.path()))
+        .build_parallel();
 
-    for result in walker {
-        let Ok(entry) = result else {
-            continue;
-        };
-        let path = entry.path();
-        if path == root || sandbox.is_denied(path) {
-            continue;
-        }
-        let rel = path.strip_prefix(root).unwrap_or(path);
-        let normalized = rel.to_string_lossy().replace('\\', "/");
-        if matcher.is_match(&normalized) {
-            let suffix = if path.is_dir() { "/" } else { "" };
-            matches.push(format!("{normalized}{suffix}"));
-            if matches.len() >= max_results {
-                matches.push(format!("... [truncated at {max_results} entries]"));
-                break;
+    walker.run(|| {
+        Box::new(|result| {
+            if found_count.load(Ordering::Relaxed) >= max_results {
+                truncated.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
             }
-        }
+            let Ok(entry) = result else {
+                return WalkState::Continue;
+            };
+            let path = entry.path();
+            if path == root {
+                return WalkState::Continue;
+            }
+            let rel = path.strip_prefix(root).unwrap_or(path);
+
+            #[cfg(unix)]
+            let is_match = matcher.is_match(rel);
+            #[cfg(not(unix))]
+            let normalized_tmp = rel.to_string_lossy().replace('\\', "/");
+            #[cfg(not(unix))]
+            let is_match = matcher.is_match(&normalized_tmp);
+
+            if is_match {
+                let prev = found_count.fetch_add(1, Ordering::Relaxed);
+                if prev >= max_results {
+                    truncated.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
+                #[cfg(unix)]
+                let normalized = rel.to_string_lossy();
+                #[cfg(not(unix))]
+                let normalized = normalized_tmp;
+                let suffix = if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                    "/"
+                } else {
+                    ""
+                };
+                if let Ok(mut guard) = matches.lock() {
+                    guard.push(format!("{normalized}{suffix}"));
+                }
+                if prev + 1 >= max_results {
+                    truncated.store(true, Ordering::Relaxed);
+                    return WalkState::Quit;
+                }
+            }
+            WalkState::Continue
+        })
+    });
+
+    let mut collected = matches.into_inner().unwrap_or_default();
+    collected.sort();
+    if collected.len() > max_results {
+        collected.truncate(max_results);
+        truncated.store(true, Ordering::Relaxed);
     }
 
-    if matches.is_empty() {
+    if collected.is_empty() {
         Ok("No matching files found.".to_string())
     } else {
-        Ok(matches.join("\n"))
+        if truncated.load(Ordering::Relaxed) {
+            collected.push(format!("... [truncated at {max_results} entries]"));
+        }
+        Ok(collected.join("\n"))
     }
 }
 
-/// Search text files in the workspace using a regular expression.
+/// Search text files in the workspace using a regular expression powered by ripgrep's engine.
 pub async fn search_files_impl(
     sandbox: &WorkspaceSandbox,
     params: &SearchFilesParams,
 ) -> Result<String, String> {
-    let regex = Regex::new(&params.pattern).map_err(|e| format!("invalid regex: {e}"))?;
+    let matcher = RegexMatcherBuilder::new()
+        .build(&params.pattern)
+        .map_err(|e| format!("invalid regex: {e}"))?;
     let target = match params.path.as_deref() {
         Some(p) if !p.trim().is_empty() => {
             sandbox.resolve_existing(p).map_err(|e| e.to_string())?
@@ -346,72 +425,131 @@ pub async fn search_files_impl(
     let max_results = params.max_results.unwrap_or(100).clamp(1, 500);
     let sandbox = sandbox.clone();
 
-    tokio::task::spawn_blocking(move || search_files_sync(&sandbox, &target, &regex, max_results))
+    tokio::task::spawn_blocking(move || search_files_sync(&sandbox, &target, &matcher, max_results))
         .await
         .map_err(|e| format!("search task failed: {e}"))?
+}
+
+struct CollectSink<'a> {
+    rel: &'a str,
+    max_results: usize,
+    found_count: &'a AtomicUsize,
+    local_matches: &'a mut Vec<(String, usize, String)>,
+}
+
+impl Sink for CollectSink<'_> {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        let prev = self.found_count.fetch_add(1, Ordering::Relaxed);
+        if prev >= self.max_results {
+            return Ok(false);
+        }
+        let line_no = mat.line_number().unwrap_or(0) as usize;
+        let trimmed = strip_line_ending(mat.bytes());
+        let line = String::from_utf8_lossy(trimmed).into_owned();
+        self.local_matches
+            .push((self.rel.to_string(), line_no, line));
+        Ok(prev + 1 < self.max_results)
+    }
+}
+
+fn strip_line_ending(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    bytes.strip_suffix(b"\r").unwrap_or(bytes)
 }
 
 fn search_files_sync(
     sandbox: &WorkspaceSandbox,
     root: &Path,
-    regex: &Regex,
+    matcher: &RegexMatcher,
     max_results: usize,
 ) -> Result<String, String> {
-    let mut matches = Vec::new();
+    let matches = Mutex::new(Vec::<(String, usize, String)>::new());
+    let found_count = AtomicUsize::new(0);
+    let filter_sandbox = sandbox.clone();
+
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .git_ignore(true)
-        .sort_by_file_name(|a, b| a.cmp(b))
-        .build();
-
-    for result in walker {
-        let Ok(entry) = result else {
-            continue;
-        };
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
-        }
-        if sandbox.is_denied(entry.path()) {
-            continue;
-        }
-        collect_file_matches(root, entry.path(), regex, max_results, &mut matches);
-        if matches.len() >= max_results {
-            break;
-        }
-    }
-
-    if matches.is_empty() {
-        Ok("No matches found.".to_string())
-    } else {
-        Ok(matches.join("\n"))
-    }
-}
-
-fn collect_file_matches(
-    root: &Path,
-    file_path: &Path,
-    regex: &Regex,
-    max_results: usize,
-    matches: &mut Vec<String>,
-) {
-    let Ok(bytes) = std::fs::read(file_path) else {
-        return;
-    };
-    if bytes.iter().take(BINARY_SNIFF_BYTES).any(|&b| b == 0) {
-        return;
-    }
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return;
-    };
-    let rel = file_path.strip_prefix(root).unwrap_or(file_path);
-    for (idx, line) in text.lines().enumerate() {
-        if regex.is_match(line) {
-            matches.push(format!("{}:{}: {}", rel.display(), idx + 1, line));
-            if matches.len() >= max_results {
-                return;
+        .filter_entry(move |entry| {
+            if entry.depth() == 0 {
+                return true;
             }
-        }
+            if entry.file_name() == ".git" && entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                return false;
+            }
+            !filter_sandbox.is_denied(entry.path())
+        })
+        .build_parallel();
+
+    walker.run(|| {
+        // Allocate one reusable 64 KiB read-buffered Searcher per worker thread.
+        // Keep mmap disabled to avoid SIGBUS if another process truncates a workspace file.
+        let mut searcher = SearcherBuilder::new()
+            .binary_detection(BinaryDetection::quit(b'\x00'))
+            .line_number(true)
+            .build();
+        let mut local = Vec::new();
+        let matches = &matches;
+        let found_count = &found_count;
+        Box::new(move |result| {
+            if found_count.load(Ordering::Relaxed) >= max_results {
+                return WalkState::Quit;
+            }
+            let Ok(entry) = result else {
+                return WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                return WalkState::Continue;
+            }
+            if entry
+                .metadata()
+                .is_ok_and(|m| m.len() > MAX_SEARCH_FILE_BYTES)
+            {
+                return WalkState::Continue;
+            }
+
+            let file_path = entry.path();
+            let rel_path = file_path
+                .strip_prefix(root)
+                .ok()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| file_path.file_name().map(Path::new).unwrap_or(file_path));
+            let rel = rel_path.to_string_lossy();
+
+            local.clear();
+            let mut sink = CollectSink {
+                rel: &rel,
+                max_results,
+                found_count,
+                local_matches: &mut local,
+            };
+            let _ = searcher.search_path(matcher, file_path, &mut sink);
+            if !local.is_empty()
+                && let Ok(mut guard) = matches.lock()
+            {
+                guard.extend(local.drain(..));
+            }
+            if found_count.load(Ordering::Relaxed) >= max_results {
+                WalkState::Quit
+            } else {
+                WalkState::Continue
+            }
+        })
+    });
+
+    let mut collected = matches.into_inner().unwrap_or_default();
+    if collected.is_empty() {
+        return Ok("No matches found.".to_string());
     }
+    collected.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    collected.truncate(max_results);
+    let formatted: Vec<String> = collected
+        .into_iter()
+        .map(|(rel, line_no, line)| format!("{rel}:{line_no}: {line}"))
+        .collect();
+    Ok(formatted.join("\n"))
 }
 
 #[cfg(test)]

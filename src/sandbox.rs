@@ -1,16 +1,25 @@
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use thiserror::Error;
 
 use crate::config::SandboxConfig;
 
-/// Enforces that all file and shell operations stay inside configured workspace roots.
-#[derive(Debug, Clone)]
-pub struct WorkspaceSandbox {
+#[derive(Debug)]
+struct SandboxInner {
     roots: Vec<PathBuf>,
     deny_set: GlobSet,
     allow_set: GlobSet,
+}
+
+/// Enforces that all file and shell operations stay inside configured workspace roots.
+///
+/// Cloning is an O(1) `Arc` reference-count increment so hot-path tool calls and parallel
+/// directory walkers can share compiled glob automata without deep copying.
+#[derive(Debug, Clone)]
+pub struct WorkspaceSandbox {
+    inner: Arc<SandboxInner>,
 }
 
 /// Errors returned when validating or resolving paths against the sandbox.
@@ -75,20 +84,22 @@ impl WorkspaceSandbox {
         let deny_set = build_glob_set(&cfg.deny_globs)?;
         let allow_set = build_glob_set(&cfg.allow_globs)?;
         Ok(Self {
-            roots: canonical,
-            deny_set,
-            allow_set,
+            inner: Arc::new(SandboxInner {
+                roots: canonical,
+                deny_set,
+                allow_set,
+            }),
         })
     }
 
     /// Return the canonicalized workspace roots.
     pub fn roots(&self) -> &[PathBuf] {
-        &self.roots
+        &self.inner.roots
     }
 
     /// Return the primary (first) canonical workspace root.
     pub fn primary_root(&self) -> &Path {
-        &self.roots[0]
+        &self.inner.roots[0]
     }
 
     /// Resolve an existing path (file or directory), rejecting symlink/traversal escapes.
@@ -120,16 +131,52 @@ impl WorkspaceSandbox {
 
     /// Return `true` when `path` matches `deny_globs` and is not exempted by `allow_globs`.
     pub fn is_denied(&self, path: &Path) -> bool {
-        if self.deny_set.is_empty() {
+        if self.inner.deny_set.is_empty() {
             return false;
         }
-        let candidates = self.match_candidates(path);
-        let denied = candidates.iter().any(|c| self.deny_set.is_match(c));
-        if !denied {
-            return false;
+        #[cfg(unix)]
+        {
+            let mut denied = self.inner.deny_set.is_match(path);
+            if !denied {
+                for root in &self.inner.roots {
+                    if let Ok(rel) = path.strip_prefix(root)
+                        && !rel.as_os_str().is_empty()
+                        && self.inner.deny_set.is_match(rel)
+                    {
+                        denied = true;
+                        break;
+                    }
+                }
+            }
+            if !denied {
+                return false;
+            }
+            if self.inner.allow_set.is_empty() {
+                return true;
+            }
+            if self.inner.allow_set.is_match(path) {
+                return false;
+            }
+            for root in &self.inner.roots {
+                if let Ok(rel) = path.strip_prefix(root)
+                    && !rel.as_os_str().is_empty()
+                    && self.inner.allow_set.is_match(rel)
+                {
+                    return false;
+                }
+            }
+            true
         }
-        let allowed = candidates.iter().any(|c| self.allow_set.is_match(c));
-        !allowed
+        #[cfg(not(unix))]
+        {
+            let candidates = self.match_candidates(path);
+            let denied = candidates.iter().any(|c| self.inner.deny_set.is_match(c));
+            if !denied {
+                return false;
+            }
+            let allowed = candidates.iter().any(|c| self.inner.allow_set.is_match(c));
+            !allowed
+        }
     }
 
     fn ensure_candidate_not_denied(&self, candidate: &Path) -> Result<(), SandboxError> {
@@ -151,9 +198,10 @@ impl WorkspaceSandbox {
         Ok(())
     }
 
+    #[cfg(not(unix))]
     fn match_candidates(&self, path: &Path) -> Vec<String> {
         let mut out = Vec::with_capacity(2);
-        for root in &self.roots {
+        for root in &self.inner.roots {
             if let Ok(rel) = path.strip_prefix(root) {
                 let norm = rel.to_string_lossy().replace('\\', "/");
                 if !norm.is_empty() {
@@ -238,7 +286,7 @@ impl WorkspaceSandbox {
     }
 
     fn ensure_within_roots(&self, canonical: &Path) -> Result<(), SandboxError> {
-        if self.roots.iter().any(|root| canonical.starts_with(root)) {
+        if self.inner.roots.iter().any(|root| canonical.starts_with(root)) {
             Ok(())
         } else {
             Err(SandboxError::OutsideWorkspace(

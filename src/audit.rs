@@ -1,12 +1,180 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, oneshot};
 use tracing::{info, warn};
 
 use crate::storage::{RedbStore, StoredAuditEntry};
+
+const AUDIT_QUEUE_CAPACITY: usize = 1024;
+const AUDIT_BATCH_MAX: usize = 32;
+const AUDIT_BATCH_COALESCE_MS: u64 = 25;
+
+enum AuditWriteMsg {
+    Insert(Box<StoredAuditEntry>),
+    MarkRolledBack(String, oneshot::Sender<()>),
+    Flush(oneshot::Sender<()>),
+}
+
+struct AuditWriter {
+    tx: Option<SyncSender<AuditWriteMsg>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for AuditWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditWriter")
+            .field("active", &self.tx.is_some())
+            .finish()
+    }
+}
+
+impl AuditWriter {
+    fn spawn(store: Arc<RedbStore>, capacity: usize) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<AuditWriteMsg>(AUDIT_QUEUE_CAPACITY);
+        let handle = std::thread::Builder::new()
+            .name("dev-bridge-audit-writer".to_string())
+            .spawn(move || run_audit_writer(store, capacity, rx))
+            .expect("spawn audit writer thread");
+        Self {
+            tx: Some(tx),
+            handle: Some(handle),
+        }
+    }
+
+    fn enqueue(&self, entry: StoredAuditEntry) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        match tx.try_send(AuditWriteMsg::Insert(Box::new(entry))) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                warn!("audit persistence queue full; dropping persisted audit entry");
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                warn!("audit persistence worker disconnected");
+            }
+        }
+    }
+
+    async fn flush(&self) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let tx_clone = tx.clone();
+        let sent = tokio::task::spawn_blocking(move || {
+            tx_clone.send(AuditWriteMsg::Flush(ack_tx)).is_ok()
+        })
+        .await;
+        if matches!(sent, Ok(true)) {
+            let _ = ack_rx.await;
+        }
+    }
+
+    async fn mark_rolled_back(&self, rollback_id: String) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let tx_clone = tx.clone();
+        let sent = tokio::task::spawn_blocking(move || {
+            tx_clone
+                .send(AuditWriteMsg::MarkRolledBack(rollback_id, ack_tx))
+                .is_ok()
+        })
+        .await;
+        if matches!(sent, Ok(true)) {
+            let _ = ack_rx.await;
+        }
+    }
+}
+
+impl Drop for AuditWriter {
+    fn drop(&mut self) {
+        // Drop sender first so the writer thread flushes any queued batch and exits cleanly.
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_audit_writer(store: Arc<RedbStore>, capacity: usize, rx: mpsc::Receiver<AuditWriteMsg>) {
+    let mut batch: Vec<StoredAuditEntry> = Vec::with_capacity(AUDIT_BATCH_MAX);
+    let coalesce = Duration::from_millis(AUDIT_BATCH_COALESCE_MS);
+
+    loop {
+        let first = match rx.recv() {
+            Ok(msg) => msg,
+            Err(_) => {
+                flush_batch(&store, &mut batch, capacity);
+                break;
+            }
+        };
+
+        match first {
+            AuditWriteMsg::Insert(entry) => {
+                batch.push(*entry);
+                let deadline = std::time::Instant::now() + coalesce;
+                while batch.len() < AUDIT_BATCH_MAX {
+                    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        break;
+                    };
+                    match rx.recv_timeout(remaining) {
+                        Ok(AuditWriteMsg::Insert(next)) => batch.push(*next),
+                        Ok(AuditWriteMsg::MarkRolledBack(rb_id, ack)) => {
+                            flush_batch(&store, &mut batch, capacity);
+                            if let Err(err) = store.mark_audit_rolled_back(&rb_id) {
+                                warn!(error = %err, "failed to mark audit entry rolled back");
+                            }
+                            let _ = ack.send(());
+                            break;
+                        }
+                        Ok(AuditWriteMsg::Flush(ack)) => {
+                            flush_batch(&store, &mut batch, capacity);
+                            let _ = ack.send(());
+                            break;
+                        }
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => {
+                            flush_batch(&store, &mut batch, capacity);
+                            return;
+                        }
+                    }
+                }
+                flush_batch(&store, &mut batch, capacity);
+            }
+            AuditWriteMsg::MarkRolledBack(rb_id, ack) => {
+                flush_batch(&store, &mut batch, capacity);
+                if let Err(err) = store.mark_audit_rolled_back(&rb_id) {
+                    warn!(error = %err, "failed to mark audit entry rolled back");
+                }
+                let _ = ack.send(());
+            }
+            AuditWriteMsg::Flush(ack) => {
+                flush_batch(&store, &mut batch, capacity);
+                let _ = ack.send(());
+            }
+        }
+    }
+}
+
+fn flush_batch(store: &RedbStore, batch: &mut Vec<StoredAuditEntry>, capacity: usize) {
+    if batch.is_empty() {
+        return;
+    }
+    if let Err(err) = store.insert_audit_batch(batch, capacity) {
+        warn!(error = %err, count = batch.len(), "failed to persist audit batch");
+    }
+    batch.clear();
+}
 
 /// Single recorded MCP tool invocation for auditability and Phase 2 WebUI display.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +205,7 @@ pub struct AuditLog {
     capacity: usize,
     entries: RwLock<VecDeque<AuditEntry>>,
     store: Option<Arc<RedbStore>>,
+    writer: Option<AuditWriter>,
 }
 
 impl AuditLog {
@@ -47,14 +216,19 @@ impl AuditLog {
 
     /// Create an audit log optionally backed by persistent `RedbStore`.
     pub fn with_storage(capacity: usize, store: Option<Arc<RedbStore>>) -> Self {
+        let cap = capacity.max(1);
+        let writer = store
+            .as_ref()
+            .map(|s| AuditWriter::spawn(Arc::clone(s), cap));
         Self {
-            capacity: capacity.max(1),
-            entries: RwLock::new(VecDeque::with_capacity(capacity.min(1024))),
+            capacity: cap,
+            entries: RwLock::new(VecDeque::with_capacity(cap.min(1024))),
             store,
+            writer,
         }
     }
 
-    /// Record an entry to structured logs and either `redb` or the in-memory ring buffer.
+    /// Record an entry to structured logs and either `redb` (non-blocking background batch) or the in-memory ring buffer.
     pub async fn record(&self, entry: AuditEntry) {
         info!(
             actor = %entry.actor,
@@ -65,15 +239,8 @@ impl AuditLog {
             rollback_id = ?entry.rollback_id,
             "mcp_audit"
         );
-        if let Some(store) = &self.store {
-            let store = Arc::clone(store);
-            let stored = to_stored(&entry);
-            let cap = self.capacity;
-            if let Err(err) =
-                tokio::task::spawn_blocking(move || store.insert_audit(&stored, cap)).await
-            {
-                warn!(error = %err, "audit persistence task panicked");
-            }
+        if let Some(writer) = &self.writer {
+            writer.enqueue(to_stored(&entry));
             return;
         }
         let mut guard = self.entries.write().await;
@@ -85,14 +252,8 @@ impl AuditLog {
 
     /// Mark the audit entry matching `rollback_id` as rolled back.
     pub async fn mark_rolled_back(&self, rollback_id: &str) {
-        if let Some(store) = &self.store {
-            let store = Arc::clone(store);
-            let rb_id = rollback_id.to_string();
-            if let Err(err) =
-                tokio::task::spawn_blocking(move || store.mark_audit_rolled_back(&rb_id)).await
-            {
-                warn!(error = %err, "audit rollback mark task panicked");
-            }
+        if let Some(writer) = &self.writer {
+            writer.mark_rolled_back(rollback_id.to_string()).await;
             return;
         }
         let mut guard = self.entries.write().await;
@@ -116,6 +277,9 @@ impl AuditLog {
     pub async fn query(&self, filter: AuditFilter) -> Vec<AuditEntry> {
         let limit = filter.limit.max(1);
         if let Some(store) = &self.store {
+            if let Some(writer) = &self.writer {
+                writer.flush().await;
+            }
             let store = Arc::clone(store);
             let res = tokio::task::spawn_blocking(move || {
                 store.query_audit(

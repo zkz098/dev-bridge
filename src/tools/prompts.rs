@@ -93,7 +93,7 @@ async fn build_review_changes(
     let sandbox = state.sandbox.read().await.clone();
 
     let status_text = match git_status_impl(&sandbox, &GitStatusParams { path: None }).await {
-        Ok(s) => serde_json::to_string_pretty(&s).unwrap_or_default(),
+        Ok(s) => serde_json::to_string(&s).unwrap_or_default(),
         Err(err) => format!("(git_status unavailable: {err})"),
     };
     let diff_text = match git_diff_impl(
@@ -144,7 +144,7 @@ async fn build_debug_task(
         .get_status(task_id)
         .await
         .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
-    let snap_json = serde_json::to_string_pretty(&snap)
+    let snap_json = serde_json::to_string(&snap)
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
 
     let body = format!(

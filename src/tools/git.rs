@@ -127,7 +127,7 @@ pub async fn git_status_json(
     params: &GitStatusParams,
 ) -> Result<String, String> {
     let out = git_status_impl(sandbox, params).await?;
-    serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
+    serde_json::to_string(&out).map_err(|e| e.to_string())
 }
 
 /// Show staged, unstaged, or base-comparison git diff without invoking a shell.
@@ -223,7 +223,7 @@ pub async fn git_log_impl(
 
     let raw = run_git_text(&repo_dir, &args, true).await?;
     let commits = parse_git_log(&repo_dir, sandbox, &raw, include_files);
-    serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::to_string(&serde_json::json!({
         "cwd": repo_dir.display().to_string(),
         "commits": commits,
     }))
@@ -253,7 +253,7 @@ pub async fn git_blame_impl(
 
     let raw = run_git_text(repo_dir, &args, true).await?;
     let lines = parse_git_blame(&raw);
-    serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::to_string(&serde_json::json!({
         "path": resolved.display().to_string(),
         "lines": lines,
     }))
@@ -299,7 +299,7 @@ pub async fn git_stage_impl(
     args.extend(rel_paths.clone());
 
     run_git_text(&repo_dir, &args, false).await?;
-    serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::to_string(&serde_json::json!({
         "ok": true,
         "op": op,
         "paths": rel_paths,
@@ -350,7 +350,7 @@ pub async fn git_commit_impl(
     args.push(msg.to_string());
 
     let output = run_git_text(&repo_dir, &args, false).await?;
-    serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::to_string(&serde_json::json!({
         "ok": true,
         "output": output.trim(),
     }))
@@ -392,7 +392,7 @@ async fn list_branches(repo_dir: &Path) -> Result<String, String> {
         }
         branches.push(name.to_string());
     }
-    serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::to_string(&serde_json::json!({
         "current": current,
         "branches": branches,
     }))
@@ -438,7 +438,7 @@ async fn create_branch(
     .await?;
 
     run_git_text(repo_dir, &args, false).await?;
-    serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::to_string(&serde_json::json!({
         "ok": true,
         "action": "create",
         "branch": name,
@@ -474,7 +474,7 @@ async fn checkout_branch(
 
     let args = vec!["checkout".to_string(), name.to_string()];
     let out = run_git_text(repo_dir, &args, false).await?;
-    serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::to_string(&serde_json::json!({
         "ok": true,
         "action": "checkout",
         "branch": name,
@@ -685,7 +685,7 @@ mod tests {
         )
         .await
         .expect("commit");
-        assert!(committed.contains("\"ok\": true"));
+        assert!(committed.contains("\"ok\":true"));
 
         git_branch_impl(
             &sandbox,

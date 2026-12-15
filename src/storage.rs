@@ -135,15 +135,33 @@ impl RedbStore {
         entry: &StoredAuditEntry,
         capacity: usize,
     ) -> Result<(), StorageError> {
+        self.insert_audit_batch(std::slice::from_ref(entry), capacity)
+    }
+
+    /// Insert a batch of audit entries in a single transaction and prune oldest entries exceeding `capacity`.
+    pub fn insert_audit_batch(
+        &self,
+        entries: &[StoredAuditEntry],
+        capacity: usize,
+    ) -> Result<(), StorageError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
         let cap = capacity.max(1) as u64;
-        let ts_ms = entry.timestamp.timestamp_millis().max(0) as u64;
-        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        let payload = serde_json::to_vec(entry)?;
+        let mut encoded = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let ts_ms = entry.timestamp.timestamp_millis().max(0) as u64;
+            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+            let payload = serde_json::to_vec(entry)?;
+            encoded.push(((ts_ms, seq), payload));
+        }
 
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(AUDIT_ENTRIES)?;
-            table.insert((ts_ms, seq), payload.as_slice())?;
+            for (key, payload) in &encoded {
+                table.insert(*key, payload.as_slice())?;
+            }
             while table.len()? > cap {
                 if table.pop_first()?.is_none() {
                     break;
@@ -179,13 +197,22 @@ impl RedbStore {
         actor: Option<&str>,
         outcome: Option<&str>,
     ) -> Result<Vec<StoredAuditEntry>, StorageError> {
+        let tool_q = normalize_needle(tool);
+        let actor_q = normalize_needle(actor);
+        let outcome_q = normalize_needle(outcome);
+
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(AUDIT_ENTRIES)?;
         let mut results = Vec::new();
         for item in table.iter()?.rev() {
             let (_, val_guard) = item?;
             let entry: StoredAuditEntry = serde_json::from_slice(val_guard.value())?;
-            if audit_matches(&entry, tool, actor, outcome) {
+            if audit_matches(
+                &entry,
+                tool_q.as_deref(),
+                actor_q.as_deref(),
+                outcome_q.as_deref(),
+            ) {
                 results.push(entry);
                 if results.len() >= limit {
                     break;
@@ -349,21 +376,28 @@ fn prune_old_rollbacks(
     Ok(())
 }
 
-fn audit_matches(
-    entry: &StoredAuditEntry,
-    tool: Option<&str>,
-    actor: Option<&str>,
-    outcome: Option<&str>,
-) -> bool {
-    matches_substr(&entry.tool, tool)
-        && matches_substr(&entry.actor, actor)
-        && matches_substr(&entry.outcome, outcome)
+fn normalize_needle(needle: Option<&str>) -> Option<String> {
+    needle
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
 }
 
-fn matches_substr(haystack: &str, needle: Option<&str>) -> bool {
-    match needle.map(str::trim).filter(|s| !s.is_empty()) {
+fn audit_matches(
+    entry: &StoredAuditEntry,
+    tool_lower: Option<&str>,
+    actor_lower: Option<&str>,
+    outcome_lower: Option<&str>,
+) -> bool {
+    matches_substr(&entry.tool, tool_lower)
+        && matches_substr(&entry.actor, actor_lower)
+        && matches_substr(&entry.outcome, outcome_lower)
+}
+
+fn matches_substr(haystack: &str, needle_lower: Option<&str>) -> bool {
+    match needle_lower {
         None => true,
-        Some(q) => haystack.to_lowercase().contains(&q.to_lowercase()),
+        Some(q) => haystack.to_lowercase().contains(q),
     }
 }
 

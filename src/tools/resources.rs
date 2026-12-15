@@ -93,7 +93,7 @@ async fn read_workspace_overview(
         "allow_globs": cfg.sandbox.allow_globs,
         "storage_path": state.storage_path.as_ref().map(|p| p.display().to_string()),
     });
-    let text = serde_json::to_string_pretty(&payload)
+    let text = serde_json::to_string(&payload)
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
     Ok(ReadResourceResult::new(vec![
         ResourceContents::text(text, uri).with_mime_type("application/json"),
@@ -108,7 +108,7 @@ async fn read_git_status_resource(
     let sandbox = state.sandbox.read().await.clone();
     let text = match git_status_json(&sandbox, &GitStatusParams { path: None }).await {
         Ok(json) => json,
-        Err(err) => serde_json::to_string_pretty(&serde_json::json!({
+        Err(err) => serde_json::to_string(&serde_json::json!({
             "available": false,
             "error": err,
         }))
@@ -125,7 +125,7 @@ async fn read_tasks_resource(
     uri: &str,
 ) -> Result<ReadResourceResponse, ErrorData> {
     let tasks = state.tasks.list_tasks().await;
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "tasks": tasks }))
+    let text = serde_json::to_string(&serde_json::json!({ "tasks": tasks }))
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
     Ok(ReadResourceResult::new(vec![
         ResourceContents::text(text, uri).with_mime_type("application/json"),
@@ -138,7 +138,7 @@ async fn read_audit_resource(
     uri: &str,
 ) -> Result<ReadResourceResponse, ErrorData> {
     let entries = state.audit.recent(50).await;
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "entries": entries }))
+    let text = serde_json::to_string(&serde_json::json!({ "entries": entries }))
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
     Ok(ReadResourceResult::new(vec![
         ResourceContents::text(text, uri).with_mime_type("application/json"),
@@ -208,7 +208,7 @@ async fn read_task_output_resource(
         .get_status(task_id)
         .await
         .map_err(|e| ErrorData::resource_not_found(e.to_string(), None))?;
-    let text = serde_json::to_string_pretty(&snap)
+    let text = serde_json::to_string(&snap)
         .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
     Ok(ReadResourceResult::new(vec![
         ResourceContents::text(text, uri).with_mime_type("application/json"),
