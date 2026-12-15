@@ -36,6 +36,9 @@ pub fn api_router() -> Router<AppState> {
         .route("/tunnel/start", post(start_tunnel))
         .route("/tunnel/stop", post(stop_tunnel))
         .route("/tunnel/restart", post(restart_tunnel))
+        .route("/update", get(get_update))
+        .route("/update/check", post(check_update))
+        .route("/update/apply", post(apply_update))
         .route("/audit", get(get_audit))
         .route("/logs", get(get_logs))
         .route("/events", get(events_sse))
@@ -238,6 +241,40 @@ async fn restart_tunnel(State(state): State<AppState>) -> impl IntoResponse {
     match state.tunnel.restart().await {
         Ok(snap) => (
             StatusCode::OK,
+            Json(serde_json::to_value(snap).unwrap_or_default()),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_update(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.updater.status().await)
+}
+
+async fn check_update(State(state): State<AppState>) -> impl IntoResponse {
+    match state.updater.check().await {
+        Ok(snap) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(snap).unwrap_or_default()),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn apply_update(State(state): State<AppState>) -> impl IntoResponse {
+    match state.updater.start_apply_background().await {
+        Ok(snap) => (
+            StatusCode::ACCEPTED,
             Json(serde_json::to_value(snap).unwrap_or_default()),
         )
             .into_response(),

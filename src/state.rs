@@ -7,11 +7,12 @@ use tokio::sync::RwLock;
 use crate::approval::ApprovalGate;
 use crate::approval_queue::InteractiveApprovalGate;
 use crate::audit::AuditLog;
-use crate::config::{AppConfig, ApprovalConfig, ShellConfig, TunnelConfig};
+use crate::config::{AppConfig, ApprovalConfig, ShellConfig, TunnelConfig, UpdateConfig};
 use crate::logging::LogBuffer;
 use crate::sandbox::WorkspaceSandbox;
 use crate::task_manager::TaskManager;
 use crate::tunnel::TunnelManager;
+use crate::updater::UpdateManager;
 
 /// Optional tunnel configuration fields editable via the WebUI.
 #[derive(Debug, Clone, Deserialize)]
@@ -34,6 +35,8 @@ pub struct ConfigUpdate {
     pub shell: ShellConfig,
     #[serde(default)]
     pub tunnel: Option<TunnelConfigUpdate>,
+    #[serde(default)]
+    pub update: Option<UpdateConfig>,
 }
 
 /// Response returned after applying a live configuration update.
@@ -57,6 +60,7 @@ pub struct AppState {
     pub logs: Arc<LogBuffer>,
     pub tasks: Arc<TaskManager>,
     pub tunnel: Arc<TunnelManager>,
+    pub updater: Arc<UpdateManager>,
 }
 
 impl AppState {
@@ -73,6 +77,7 @@ impl AppState {
         let queue = Arc::new(InteractiveApprovalGate::new(Arc::clone(&shared_config)));
         let approval: Arc<dyn ApprovalGate> = queue.clone();
         let tunnel = Arc::new(TunnelManager::new(Arc::clone(&shared_config)));
+        let updater = Arc::new(UpdateManager::new(Arc::clone(&shared_config)));
 
         Ok(Self {
             config: shared_config,
@@ -84,6 +89,7 @@ impl AppState {
             logs,
             tasks: Arc::new(tasks),
             tunnel,
+            updater,
         })
     }
 
@@ -104,6 +110,9 @@ impl AppState {
             candidate.shell = update.shell;
             if let Some(tunnel_upd) = update.tunnel {
                 candidate.tunnel = merge_tunnel_config(&current.tunnel, tunnel_upd);
+            }
+            if let Some(upd_cfg) = update.update {
+                candidate.update = upd_cfg;
             }
             candidate.validate().map_err(|e| e.to_string())?;
             candidate

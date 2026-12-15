@@ -20,6 +20,7 @@ use dev_bridge::init_wizard::{InitOptions, run_init_wizard};
 use dev_bridge::logging::init_logging;
 use dev_bridge::state::AppState;
 use dev_bridge::tools::DevBridgeServer;
+use dev_bridge::updater::{UpdateManager, UpdateStateKind};
 use dev_bridge::webui::{api, assets};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -54,6 +55,20 @@ enum Commands {
         /// Generate default configuration without interactive prompts.
         #[arg(long)]
         non_interactive: bool,
+    },
+    /// Check for or install verified updates using sigilup.
+    Update {
+        /// Check for available updates without downloading or installing.
+        #[arg(long)]
+        check: bool,
+
+        /// Override update manifest URL (`latest.hsig.json`).
+        #[arg(long)]
+        manifest_url: Option<String>,
+
+        /// Override path to `sigilup-pins.json` trust root file.
+        #[arg(long)]
+        pins_file: Option<PathBuf>,
     },
 }
 
@@ -129,18 +144,28 @@ struct Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    if let Some(Commands::Init {
-        output,
-        force,
-        non_interactive,
-    }) = cli.command
-    {
-        run_init_wizard(&InitOptions {
+    match &cli.command {
+        Some(Commands::Init {
             output,
             force,
             non_interactive,
-        })?;
-        return Ok(());
+        }) => {
+            run_init_wizard(&InitOptions {
+                output: output.clone(),
+                force: *force,
+                non_interactive: *non_interactive,
+            })?;
+            return Ok(());
+        }
+        Some(Commands::Update {
+            check,
+            manifest_url,
+            pins_file,
+        }) => {
+            return run_cli_update(&cli, *check, manifest_url.as_deref(), pins_file.as_deref())
+                .await;
+        }
+        None => {}
     }
 
     let config = load_and_merge_config(&cli)?;
@@ -286,4 +311,51 @@ async fn shutdown_signal(ct: CancellationToken, state: AppState) {
     info!("received Ctrl+C, shutting down gracefully");
     let _ = state.tunnel.stop().await;
     ct.cancel();
+}
+
+async fn run_cli_update(
+    cli: &Cli,
+    check_only: bool,
+    manifest_url: Option<&str>,
+    pins_file: Option<&std::path::Path>,
+) -> Result<()> {
+    let mut cfg = load_and_merge_config(cli)?;
+    if let Some(url) = manifest_url {
+        cfg.update.manifest_url = url.to_string();
+    }
+    if let Some(pins) = pins_file {
+        cfg.update.pins_file = Some(pins.to_path_buf());
+    }
+    let mgr = UpdateManager::new(Arc::new(tokio::sync::RwLock::new(cfg)));
+
+    let snap = if check_only {
+        mgr.check().await.map_err(anyhow::Error::msg)?
+    } else {
+        mgr.apply().await.map_err(anyhow::Error::msg)?
+    };
+
+    match snap.state {
+        UpdateStateKind::UpToDate => {
+            println!("dev-bridge {} is already up to date.", snap.current_version);
+        }
+        UpdateStateKind::UpdateAvailable => {
+            println!(
+                "Update available: {} -> {} ({})",
+                snap.current_version,
+                snap.available_version.as_deref().unwrap_or("unknown"),
+                snap.asset_url.as_deref().unwrap_or_default()
+            );
+        }
+        UpdateStateKind::InstalledRestartRequired => {
+            println!(
+                "Updated dev-bridge {} -> {}. Please restart dev-bridge.",
+                snap.current_version,
+                snap.available_version.as_deref().unwrap_or("new")
+            );
+        }
+        other => {
+            println!("Update status: {other:?}");
+        }
+    }
+    Ok(())
 }

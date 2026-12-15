@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: webui/pnpm-lock.yaml
+
+      - name: Build SolidJS WebUI
+        run: |
+          pnpm --dir webui install --frozen-lockfile
+          pnpm --dir webui build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Install sigilup-cli
+        run: cargo install sigilup-cli --locked
+
+      - name: Package & sign release with sigilup
+        env:
+          SIGILUP_SIGNING_KEY: ${{ secrets.SIGILUP_SIGNING_KEY }}
+          SIGILUP_SIGNING_KEY_PASSWORD: ${{ secrets.SIGILUP_SIGNING_KEY_PASSWORD }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          EPOCH="$(date +%s)"
+          mkdir -p dist
+          tar -C target/release -czf "dist/dev-bridge-${VERSION}-linux-x86_64.tar.gz" dev-bridge
+          cat > dist/assets.json <<EOF
+          {
+            "linux-x86_64": {
+              "kind": "portable",
+              "path": "dist/dev-bridge-${VERSION}-linux-x86_64.tar.gz",
+              "url": "https://github.com/zkz098/dev-bridge/releases/download/${GITHUB_REF_NAME}/dev-bridge-${VERSION}-linux-x86_64.tar.gz"
+            }
+          }
+          EOF
+          sigilup sign --key "$SIGILUP_SIGNING_KEY" "dist/dev-bridge-${VERSION}-linux-x86_64.tar.gz"
+          sigilup manifest \
+            --version "$VERSION" \
+            --epoch "$EPOCH" \
+            --expires-in-days 90 \
+            --assets-json dist/assets.json \
+            --out-file dist/latest.hsig.json \
+            --key "$SIGILUP_SIGNING_KEY"
+          sigilup guard \
+            --pins ./sigilup-pins.json \
+            --manifest dist/latest.hsig.json \
+            --key "$SIGILUP_SIGNING_KEY" \
+            "dist/dev-bridge-${VERSION}-linux-x86_64.tar.gz"
+
+      - uses: softprops/action-upload-release-asset@v2
+        with:
+          files: |
+            dist/dev-bridge-*-linux-x86_64.tar.gz
+            dist/dev-bridge-*-linux-x86_64.tar.gz.hsig
+            dist/latest.hsig.json
+            sigilup-pins.json

@@ -9,6 +9,7 @@ import {
   type StatusResponse,
   type TaskSnapshot,
   type TunnelStatusSnapshot,
+  type UpdateStatusSnapshot,
 } from "./api";
 import { ApprovalsTab } from "./components/ApprovalsTab";
 import { AuditTab } from "./components/AuditTab";
@@ -16,8 +17,9 @@ import { ConfigTab } from "./components/ConfigTab";
 import { LogsTab } from "./components/LogsTab";
 import { TasksTab } from "./components/TasksTab";
 import { TunnelTab } from "./components/TunnelTab";
+import { UpdateTab } from "./components/UpdateTab";
 
-type TabKey = "approvals" | "config" | "tunnel" | "tasks" | "audit" | "logs";
+type TabKey = "approvals" | "config" | "tunnel" | "tasks" | "audit" | "logs" | "update";
 
 export function App() {
   const [tab, setTab] = createSignal<TabKey>("approvals");
@@ -31,6 +33,7 @@ export function App() {
   const [tunnel, setTunnel] = createSignal<TunnelStatusSnapshot | null>(null);
   const [audit, setAudit] = createSignal<AuditEntry[]>([]);
   const [logs, setLogs] = createSignal<LogEntry[]>([]);
+  const [update, setUpdate] = createSignal<UpdateStatusSnapshot | null>(null);
   const [logLevel, setLogLevel] = createSignal("ALL");
   const [sseConnected, setSseConnected] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -56,7 +59,7 @@ export function App() {
   const loadAll = async () => {
     try {
       setError(null);
-      const [st, cfg, appr, tk, tun, au, lg] = await Promise.all([
+      const [st, cfg, appr, tk, tun, au, lg, upd] = await Promise.all([
         api.getStatus(),
         api.getConfig(),
         api.getApprovals(),
@@ -64,6 +67,7 @@ export function App() {
         api.getTunnel(),
         api.getAudit(100),
         api.getLogs(200, logLevel()),
+        api.getUpdate(),
       ]);
       setStatus(st);
       setConfig(cfg.config);
@@ -75,6 +79,7 @@ export function App() {
       setTunnel(tun);
       setAudit(au.entries);
       setLogs(lg.entries);
+      setUpdate(upd);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -115,8 +120,10 @@ export function App() {
         void api.getAudit(100).then((r) => setAudit(r.entries)).catch(() => undefined);
       } else if (tab() === "logs") {
         void loadLogs().catch(() => undefined);
+      } else if (tab() === "update") {
+        void api.getUpdate().then(setUpdate).catch(() => undefined);
       }
-    }, 3000);
+    }, 2000);
 
     onCleanup(() => {
       es.close();
@@ -220,6 +227,15 @@ export function App() {
         >
           Logs ({logs().length})
         </button>
+        <button
+          class={`tab-btn ${tab() === "update" ? "active" : ""}`}
+          onClick={() => {
+            setTab("update");
+            void api.getUpdate().then(setUpdate);
+          }}
+        >
+          Update
+        </button>
       </nav>
 
       <Show when={tab() === "approvals"}>
@@ -265,6 +281,13 @@ export function App() {
             void loadLogs(lvl);
           }}
           onRefresh={() => void loadLogs()}
+        />
+      </Show>
+      <Show when={tab() === "update"}>
+        <UpdateTab
+          config={config()}
+          update={update()}
+          onRefresh={() => void loadAll()}
         />
       </Show>
     </div>

@@ -28,6 +28,8 @@ pub struct AppConfig {
     pub shell: ShellConfig,
     /// Structured logging, rolling file output, and memory buffer settings.
     pub logging: LoggingConfig,
+    /// Self-update settings powered by `sigilup`.
+    pub update: UpdateConfig,
     /// Maximum number of entries retained in the in-memory audit log.
     pub audit_capacity: usize,
 }
@@ -148,6 +150,22 @@ pub struct LoggingConfig {
     pub max_memory_lines: usize,
 }
 
+/// Self-update configuration using `sigilup` hybrid signature verification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    /// Signed update manifest URL (`latest.hsig.json`).
+    pub manifest_url: String,
+    /// HTTPS URL prefixes allowed for update asset downloads.
+    pub allowed_url_prefixes: Vec<String>,
+    /// Path to `sigilup-pins.json` containing trusted release public keys.
+    pub pins_file: Option<PathBuf>,
+    /// Optional path to `epoch.json` for persistent anti-rollback state.
+    pub epoch_file: Option<PathBuf>,
+    /// Maximum allowed archive/binary size in bytes during installation.
+    pub max_archive_bytes: u64,
+}
+
 /// Errors produced while loading, validating, or saving `AppConfig`.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -198,6 +216,7 @@ impl Default for AppConfig {
             approval: ApprovalConfig::default(),
             shell: ShellConfig::default(),
             logging: LoggingConfig::default(),
+            update: UpdateConfig::default(),
             audit_capacity: 500,
         }
     }
@@ -284,6 +303,22 @@ impl Default for LoggingConfig {
             file_prefix: "dev-bridge.log".to_string(),
             rotation: LogRotation::Daily,
             max_memory_lines: 500,
+        }
+    }
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            manifest_url:
+                "https://github.com/zkz098/dev-bridge/releases/latest/download/latest.hsig.json"
+                    .to_string(),
+            allowed_url_prefixes: vec![
+                "https://github.com/zkz098/dev-bridge/releases/".to_string(),
+            ],
+            pins_file: None,
+            epoch_file: None,
+            max_archive_bytes: 256 * 1024 * 1024,
         }
     }
 }

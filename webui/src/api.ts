@@ -2,6 +2,14 @@ export type ApprovalMode = "auto_approve" | "shell_and_overwrite" | "all_mutatio
 export type ApprovalAction = "write_file" | "edit_file" | "run_command" | "kill_command";
 export type ResolutionKind = "approve_once" | "approve_session" | "deny";
 export type TunnelStateKind = "stopped" | "starting" | "running" | "error";
+export type UpdateStateKind =
+  | "idle"
+  | "checking"
+  | "update_available"
+  | "up_to_date"
+  | "downloading"
+  | "installed_restart_required"
+  | "error";
 
 export interface StatusResponse {
   version: string;
@@ -55,6 +63,28 @@ export interface TunnelStatusSnapshot {
   recent_logs: string[];
 }
 
+export interface UpdateConfig {
+  manifest_url: string;
+  allowed_url_prefixes: string[];
+  pins_file: string | null;
+  epoch_file: string | null;
+  max_archive_bytes: number;
+}
+
+export interface UpdateStatusSnapshot {
+  current_version: string;
+  state: UpdateStateKind;
+  available_version: string | null;
+  asset_url: string | null;
+  asset_size: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  manifest_url: string;
+  pins_configured: boolean;
+  last_checked_at: string | null;
+  last_error: string | null;
+}
+
 export interface AppConfig {
   bind_addr: string;
   allow_non_loopback: boolean;
@@ -64,6 +94,7 @@ export interface AppConfig {
   tunnel: TunnelConfig;
   approval: ApprovalConfig;
   shell: ShellConfig;
+  update: UpdateConfig;
   audit_capacity: number;
 }
 
@@ -79,6 +110,7 @@ export interface ConfigUpdate {
   approval: ApprovalConfig;
   shell: ShellConfig;
   tunnel?: TunnelConfigUpdate;
+  update?: UpdateConfig;
 }
 
 export interface ConfigUpdateResponse {
@@ -192,4 +224,9 @@ export const api = {
     requestJson<{ entries: LogEntry[] }>(
       `/api/logs?limit=${limit}&level=${encodeURIComponent(level)}`,
     ),
+  getUpdate: () => requestJson<UpdateStatusSnapshot>("/api/update"),
+  checkUpdate: () =>
+    requestJson<UpdateStatusSnapshot>("/api/update/check", { method: "POST" }),
+  applyUpdate: () =>
+    requestJson<UpdateStatusSnapshot>("/api/update/apply", { method: "POST" }),
 };

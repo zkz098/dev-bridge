@@ -10,4 +10,5 @@ pub mod state;
 pub mod task_manager;
 pub mod tools;
 pub mod tunnel;
+pub mod updater;
 pub mod webui;
