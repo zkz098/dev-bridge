@@ -45,9 +45,11 @@ tree-sitter-rust = "0.23"
 tree-sitter-typescript = "0.23"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"
-libc = "0.2.191"
 
 [dev-dependencies]
 rsa = { version = "0.9", features = ["sha2"] }

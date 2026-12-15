@@ -1,6 +1,10 @@
 //! Lightweight AST-based code outline extraction powered by `tree-sitter`.
 
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use rmcp::schemars;
 use serde::Deserialize;
@@ -10,6 +14,66 @@ use crate::sandbox::WorkspaceSandbox;
 
 const MAX_OUTLINE_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_OUTLINE_ENTRIES: usize = 500;
+const OUTLINE_CACHE_CAPACITY: usize = 128;
+
+thread_local! {
+    static TS_PARSER: RefCell<Parser> = RefCell::new(Parser::new());
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct OutlineCacheKey {
+    path: PathBuf,
+    max_depth: usize,
+}
+
+#[derive(Debug, Clone)]
+struct OutlineCacheEntry {
+    modified: Option<SystemTime>,
+    file_len: u64,
+    total_lines: usize,
+    lang: OutlineLang,
+    body: String,
+}
+
+#[derive(Default)]
+struct OutlineCache {
+    order: VecDeque<OutlineCacheKey>,
+    entries: HashMap<OutlineCacheKey, OutlineCacheEntry>,
+}
+
+impl OutlineCache {
+    fn get(
+        &self,
+        key: &OutlineCacheKey,
+        modified: Option<SystemTime>,
+        file_len: u64,
+    ) -> Option<&OutlineCacheEntry> {
+        let entry = self.entries.get(key)?;
+        // Only serve cache hits when mtime is available and both mtime and size match.
+        if modified.is_some() && entry.modified == modified && entry.file_len == file_len {
+            Some(entry)
+        } else {
+            None
+        }
+    }
+
+    fn insert(&mut self, key: OutlineCacheKey, entry: OutlineCacheEntry) {
+        if !self.entries.contains_key(&key) {
+            if self.order.len() >= OUTLINE_CACHE_CAPACITY
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.entries.remove(&oldest);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, entry);
+    }
+}
+
+fn outline_cache() -> &'static Mutex<OutlineCache> {
+    static CACHE: OnceLock<Mutex<OutlineCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(OutlineCache::default()))
+}
 
 /// Parameters for `file_outline`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -128,6 +192,23 @@ fn extract_outline_sync(
         )
     })?;
 
+    let modified = meta.modified().ok();
+    let file_len = meta.len();
+    let cache_key = OutlineCacheKey {
+        path: path.to_path_buf(),
+        max_depth,
+    };
+    if let Ok(cache) = outline_cache().lock()
+        && let Some(hit) = cache.get(&cache_key, modified, file_len)
+    {
+        return Ok(format!(
+            "{display_path} ({} lines, {})\n{}",
+            hit.total_lines,
+            hit.lang.label(),
+            hit.body
+        ));
+    }
+
     let src = std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read UTF-8 source file: {e}"))?;
     let total_lines = src.lines().count();
@@ -137,7 +218,25 @@ fn extract_outline_sync(
         None => extract_line_based(lang, &src, max_depth),
     };
 
-    Ok(format_outline(display_path, total_lines, lang, &entries))
+    let body = format_outline_body(&entries);
+    if modified.is_some()
+        && let Ok(mut cache) = outline_cache().lock()
+    {
+        cache.insert(
+            cache_key,
+            OutlineCacheEntry {
+                modified,
+                file_len,
+                total_lines,
+                lang,
+                body: body.clone(),
+            },
+        );
+    }
+    Ok(format!(
+        "{display_path} ({total_lines} lines, {})\n{body}",
+        lang.label()
+    ))
 }
 
 fn extract_tree_sitter(
@@ -146,13 +245,15 @@ fn extract_tree_sitter(
     src: &str,
     max_depth: usize,
 ) -> Result<Vec<OutlineEntry>, String> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&ts_lang)
-        .map_err(|e| format!("failed to load tree-sitter grammar: {e}"))?;
-    let tree = parser
-        .parse(src, None)
-        .ok_or_else(|| "tree-sitter failed to parse source file".to_string())?;
+    let tree = TS_PARSER.with(|cell| -> Result<tree_sitter::Tree, String> {
+        let mut parser = cell.borrow_mut();
+        parser
+            .set_language(&ts_lang)
+            .map_err(|e| format!("failed to load tree-sitter grammar: {e}"))?;
+        parser
+            .parse(src, None)
+            .ok_or_else(|| "tree-sitter failed to parse source file".to_string())
+    })?;
 
     let mut entries = Vec::new();
     walk_children(lang, tree.root_node(), src, 0, max_depth, &mut entries);
@@ -364,13 +465,8 @@ fn extract_line_based(lang: OutlineLang, src: &str, max_depth: usize) -> Vec<Out
     entries
 }
 
-fn format_outline(
-    display_path: &str,
-    total_lines: usize,
-    lang: OutlineLang,
-    entries: &[OutlineEntry],
-) -> String {
-    let mut out = format!("{display_path} ({total_lines} lines, {})\n", lang.label());
+fn format_outline_body(entries: &[OutlineEntry]) -> String {
+    let mut out = String::new();
     if entries.is_empty() {
         out.push_str("(no symbols found)\n");
         return out;

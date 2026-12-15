@@ -54,8 +54,8 @@ struct TaskRecord {
     pid: Option<u32>,
     status: TaskStatus,
     exit_code: Option<i32>,
-    stdout: OutputBuffer,
-    stderr: OutputBuffer,
+    stdout: Arc<std::sync::Mutex<OutputBuffer>>,
+    stderr: Arc<std::sync::Mutex<OutputBuffer>>,
     finished_at: Option<Instant>,
     done_notify: Arc<Notify>,
 }
@@ -189,13 +189,15 @@ impl TaskManager {
 
         let task_id = Uuid::new_v4().to_string();
         let done_notify = Arc::new(Notify::new());
+        let stdout_buf = Arc::new(std::sync::Mutex::new(OutputBuffer::new(output_cap)));
+        let stderr_buf = Arc::new(std::sync::Mutex::new(OutputBuffer::new(output_cap)));
         let record = Arc::new(Mutex::new(TaskRecord {
             command: command.to_string(),
             pid,
             status: TaskStatus::Running,
             exit_code: None,
-            stdout: OutputBuffer::new(output_cap),
-            stderr: OutputBuffer::new(output_cap),
+            stdout: Arc::clone(&stdout_buf),
+            stderr: Arc::clone(&stderr_buf),
             finished_at: None,
             done_notify: Arc::clone(&done_notify),
         }));
@@ -211,6 +213,8 @@ impl TaskManager {
             child,
             stdout_pipe,
             stderr_pipe,
+            stdout_buf,
+            stderr_buf,
             Arc::clone(&record),
             cfg.max_runtime_secs,
         );
@@ -278,20 +282,22 @@ fn spawn_task_monitors(
     mut child: tokio::process::Child,
     stdout_pipe: Option<tokio::process::ChildStdout>,
     stderr_pipe: Option<tokio::process::ChildStderr>,
+    stdout_buf: Arc<std::sync::Mutex<OutputBuffer>>,
+    stderr_buf: Arc<std::sync::Mutex<OutputBuffer>>,
     record: Arc<Mutex<TaskRecord>>,
     max_runtime_secs: u64,
 ) {
     tokio::spawn(async move {
         let out_handle = stdout_pipe.map(|pipe| {
-            let rec = Arc::clone(&record);
+            let buf = Arc::clone(&stdout_buf);
             tokio::spawn(async move {
-                pump_stream(pipe, rec, true).await;
+                pump_stream(pipe, buf).await;
             })
         });
         let err_handle = stderr_pipe.map(|pipe| {
-            let rec = Arc::clone(&record);
+            let buf = Arc::clone(&stderr_buf);
             tokio::spawn(async move {
-                pump_stream(pipe, rec, false).await;
+                pump_stream(pipe, buf).await;
             })
         });
 
@@ -313,7 +319,9 @@ fn spawn_task_monitors(
                 let msg = format!(
                     "\n[dev-bridge] task terminated after max_runtime_secs ({max_runtime_secs}s)\n"
                 );
-                guard.stderr.push(msg.as_bytes());
+                if let Ok(mut err_buf) = guard.stderr.lock() {
+                    err_buf.push(msg.as_bytes());
+                }
             }
         } else {
             match wait_res {
@@ -359,19 +367,15 @@ async fn wait_with_runtime_limit(
 
 async fn pump_stream<R: AsyncRead + Unpin>(
     mut reader: R,
-    record: Arc<Mutex<TaskRecord>>,
-    is_stdout: bool,
+    target: Arc<std::sync::Mutex<OutputBuffer>>,
 ) {
-    let mut buf = [0u8; 4096];
+    let mut buf = [0u8; 16_384];
     while let Ok(n) = reader.read(&mut buf).await {
         if n == 0 {
             break;
         }
-        let mut guard = record.lock().await;
-        if is_stdout {
-            guard.stdout.push(&buf[..n]);
-        } else {
-            guard.stderr.push(&buf[..n]);
+        if let Ok(mut guard) = target.lock() {
+            guard.push(&buf[..n]);
         }
     }
 }
@@ -379,16 +383,15 @@ async fn pump_stream<R: AsyncRead + Unpin>(
 async fn terminate_process_group(pid: u32) {
     #[cfg(unix)]
     {
-        let pgid_target = format!("-{pid}");
-        let _ = tokio::process::Command::new("kill")
-            .args(["-TERM", &pgid_target])
-            .status()
-            .await;
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let _ = tokio::process::Command::new("kill")
-            .args(["-KILL", &pgid_target])
-            .status()
-            .await;
+        use rustix::process::{Pid, Signal, kill_process_group};
+
+        let Some(pgid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+            return;
+        };
+        if kill_process_group(pgid, Signal::TERM).is_ok() {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = kill_process_group(pgid, Signal::KILL);
+        }
     }
     #[cfg(not(unix))]
     {
@@ -400,18 +403,23 @@ async fn terminate_process_group(pid: u32) {
 }
 
 fn snapshot_from_record(task_id: &str, guard: &TaskRecord) -> TaskSnapshot {
+    let (stdout, out_trunc, out_dropped) = match guard.stdout.lock() {
+        Ok(b) => (b.as_lossy_string(), b.truncated, b.dropped_bytes),
+        Err(_) => (String::new(), false, 0),
+    };
+    let (stderr, err_trunc, err_dropped) = match guard.stderr.lock() {
+        Ok(b) => (b.as_lossy_string(), b.truncated, b.dropped_bytes),
+        Err(_) => (String::new(), false, 0),
+    };
     TaskSnapshot {
         task_id: task_id.to_string(),
         command: guard.command.clone(),
         status: guard.status,
         exit_code: guard.exit_code,
-        stdout: guard.stdout.as_lossy_string(),
-        stderr: guard.stderr.as_lossy_string(),
-        truncated: guard.stdout.truncated || guard.stderr.truncated,
-        dropped_bytes: guard
-            .stdout
-            .dropped_bytes
-            .saturating_add(guard.stderr.dropped_bytes),
+        stdout,
+        stderr,
+        truncated: out_trunc || err_trunc,
+        dropped_bytes: out_dropped.saturating_add(err_dropped),
     }
 }
 

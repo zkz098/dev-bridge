@@ -12,9 +12,9 @@ pub use super::git_parse::{
     GitBlameLine, GitCommitSummary, GitDiffOutput, GitStatusEntry, GitStatusOutput,
 };
 use super::git_parse::{
-    filter_denied_diff_hunks, parse_git_blame, parse_git_log, parse_porcelain_v2_z,
-    resolve_path_filters, resolve_repo_dir, run_git_bytes, run_git_text, to_repo_relative,
-    truncate_single_line, truncate_utf8, validate_non_flag,
+    parse_git_blame, parse_git_log, parse_porcelain_v2_z, resolve_path_filters, resolve_repo_dir,
+    run_git_bytes, run_git_diff_streaming, run_git_text, to_repo_relative, truncate_single_line,
+    validate_non_flag,
 };
 
 const DEFAULT_DIFF_MAX_BYTES: usize = 65_536;
@@ -165,13 +165,8 @@ pub async fn git_diff_impl(
         args.extend(resolved_paths);
     }
 
-    let raw = run_git_text(&repo_dir, &args, true).await?;
-    let filtered = if stat_only {
-        raw
-    } else {
-        filter_denied_diff_hunks(&repo_dir, sandbox, &raw)
-    };
-    let (diff, truncated) = truncate_utf8(&filtered, max_bytes);
+    let (diff, truncated) =
+        run_git_diff_streaming(&repo_dir, sandbox, &args, !stat_only, max_bytes).await?;
 
     Ok(GitDiffOutput {
         cwd: repo_dir.display().to_string(),

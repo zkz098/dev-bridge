@@ -5,11 +5,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Serialize;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::sandbox::WorkspaceSandbox;
 
 const GIT_TIMEOUT_SECS: u64 = 30;
+const GIT_STDERR_CAP_BYTES: usize = 16_384;
 
 #[derive(Debug, Serialize, Default)]
 pub struct GitStatusEntry {
@@ -278,18 +280,109 @@ fn push_xy_status(xy: &str, path: &str, orig_path: Option<String>, out: &mut Git
     }
 }
 
-pub fn filter_denied_diff_hunks(repo_dir: &Path, sandbox: &WorkspaceSandbox, raw: &str) -> String {
-    let mut kept = String::with_capacity(raw.len());
-    let mut skipping = false;
-    for line in raw.split_inclusive('\n') {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            skipping = diff_header_hits_denied(repo_dir, sandbox, rest);
+/// Stream `git diff` stdout line-by-line, filtering denied hunks on the fly and stopping early at `max_bytes`.
+pub async fn run_git_diff_streaming(
+    repo_dir: &Path,
+    sandbox: &WorkspaceSandbox,
+    args: &[String],
+    filter_denied: bool,
+    max_bytes: usize,
+) -> Result<(String, bool), String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-c")
+        .arg("core.quotepath=false")
+        .arg("--no-optional-locks")
+        .args(args)
+        .current_dir(repo_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to execute git: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "failed to capture git stdout".to_string())?;
+    let stderr = child.stderr.take();
+
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(err_pipe) = stderr {
+            let _ = err_pipe
+                .take(GIT_STDERR_CAP_BYTES as u64)
+                .read_to_end(&mut buf)
+                .await;
         }
-        if !skipping {
-            kept.push_str(line);
+        buf
+    });
+
+    let stream_fut = async {
+        let mut reader = BufReader::new(stdout);
+        let mut line_bytes = Vec::new();
+        let mut kept = String::with_capacity(max_bytes.min(65_536));
+        let mut skipping = false;
+        let mut truncated = false;
+
+        loop {
+            line_bytes.clear();
+            let n = reader
+                .read_until(b'\n', &mut line_bytes)
+                .await
+                .map_err(|e| format!("failed to read git diff output: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let line = String::from_utf8_lossy(&line_bytes);
+            if filter_denied && let Some(rest) = line.strip_prefix("diff --git ") {
+                skipping = diff_header_hits_denied(repo_dir, sandbox, rest);
+            }
+            if skipping {
+                continue;
+            }
+            if kept.len() + line.len() > max_bytes {
+                let remaining = max_bytes.saturating_sub(kept.len());
+                let mut end = remaining.min(line.len());
+                while end > 0 && !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                kept.push_str(&line[..end]);
+                kept.push_str(&format!("\n... [diff truncated at {max_bytes} bytes]"));
+                truncated = true;
+                break;
+            }
+            kept.push_str(&line);
         }
-    }
-    kept
+
+        drop(reader);
+        if truncated {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            stderr_task.abort();
+            return Ok((kept, true));
+        }
+
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| format!("failed to wait on git: {e}"))?;
+        let stderr_bytes = stderr_task.await.unwrap_or_default();
+        if !status.success() {
+            let err_text = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+            return Err(if err_text.is_empty() {
+                format!("git exited with status {status}")
+            } else {
+                err_text
+            });
+        }
+        Ok((kept, false))
+    };
+
+    tokio::time::timeout(Duration::from_secs(GIT_TIMEOUT_SECS), stream_fut)
+        .await
+        .map_err(|_| format!("git command timed out after {GIT_TIMEOUT_SECS}s"))?
 }
 
 fn diff_header_hits_denied(repo_dir: &Path, sandbox: &WorkspaceSandbox, rest: &str) -> bool {
@@ -383,23 +476,6 @@ fn is_blame_header_line(line: &str) -> bool {
         return false;
     };
     first.len() == 40 && first.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-pub fn truncate_utf8(input: &str, max_bytes: usize) -> (String, bool) {
-    if input.len() <= max_bytes {
-        return (input.to_string(), false);
-    }
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    (
-        format!(
-            "{}\n... [diff truncated at {max_bytes} bytes]",
-            &input[..end]
-        ),
-        true,
-    )
 }
 
 pub fn truncate_single_line(input: &str, max_chars: usize) -> String {

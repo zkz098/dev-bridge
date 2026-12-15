@@ -10,9 +10,13 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const AUDIT_ENTRIES: TableDefinition<(u64, u64), &[u8]> = TableDefinition::new("audit_entries");
+const AUDIT_ROLLBACK_INDEX: TableDefinition<&str, (u64, u64)> =
+    TableDefinition::new("audit_rollback_index");
+const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 const ROLLBACK_META: TableDefinition<&str, &[u8]> = TableDefinition::new("rollback_meta");
 const ROLLBACK_BLOBS: TableDefinition<(&str, u32), &[u8]> = TableDefinition::new("rollback_blobs");
 const ROLLBACK_ORDER: TableDefinition<u64, &str> = TableDefinition::new("rollback_order");
+const META_KEY_MAX_SEQ: &str = "max_seq";
 
 /// Errors produced by [`RedbStore`].
 #[derive(Debug, Error)]
@@ -110,13 +114,15 @@ impl RedbStore {
         {
             let write_txn = db.begin_write()?;
             write_txn.open_table(AUDIT_ENTRIES)?;
+            write_txn.open_table(AUDIT_ROLLBACK_INDEX)?;
+            write_txn.open_table(META)?;
             write_txn.open_table(ROLLBACK_META)?;
             write_txn.open_table(ROLLBACK_BLOBS)?;
             write_txn.open_table(ROLLBACK_ORDER)?;
             write_txn.commit()?;
         }
 
-        let max_seq = read_max_sequence(&db)?;
+        let max_seq = read_or_init_max_sequence(&db)?;
         Ok(Self {
             path: path.to_path_buf(),
             db: Arc::new(db),
@@ -149,23 +155,39 @@ impl RedbStore {
         }
         let cap = capacity.max(1) as u64;
         let mut encoded = Vec::with_capacity(entries.len());
+        let mut max_seq = 0u64;
         for entry in entries {
             let ts_ms = entry.timestamp.timestamp_millis().max(0) as u64;
             let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+            max_seq = max_seq.max(seq);
             let payload = serde_json::to_vec(entry)?;
-            encoded.push(((ts_ms, seq), payload));
+            encoded.push(((ts_ms, seq), entry.rollback_id.as_deref(), payload));
         }
 
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(AUDIT_ENTRIES)?;
-            for (key, payload) in &encoded {
+            let mut rb_idx = write_txn.open_table(AUDIT_ROLLBACK_INDEX)?;
+            let mut meta = write_txn.open_table(META)?;
+            for (key, rollback_id, payload) in &encoded {
                 table.insert(*key, payload.as_slice())?;
+                if let Some(rb_id) = rollback_id {
+                    rb_idx.insert(*rb_id, *key)?;
+                }
             }
             while table.len()? > cap {
-                if table.pop_first()?.is_none() {
+                let Some((_, evicted_val)) = table.pop_first()? else {
                     break;
+                };
+                if let Ok(evicted) = serde_json::from_slice::<StoredAuditEntry>(evicted_val.value())
+                    && let Some(rb_id) = evicted.rollback_id.as_deref()
+                {
+                    rb_idx.remove(rb_id)?;
                 }
+            }
+            let current_max = meta.get(META_KEY_MAX_SEQ)?.map(|g| g.value()).unwrap_or(0);
+            if max_seq > current_max {
+                meta.insert(META_KEY_MAX_SEQ, max_seq)?;
             }
         }
         write_txn.commit()?;
@@ -175,14 +197,40 @@ impl RedbStore {
     /// Mark any stored audit entry referencing `rollback_id` as rolled back.
     pub fn mark_audit_rolled_back(&self, rollback_id: &str) -> Result<(), StorageError> {
         let write_txn = self.db.begin_write()?;
-        let updates = {
-            let table = write_txn.open_table(AUDIT_ENTRIES)?;
-            collect_audit_rollback_updates(&table, rollback_id)?
+        let indexed_key = {
+            let rb_idx = write_txn.open_table(AUDIT_ROLLBACK_INDEX)?;
+            rb_idx.get(rollback_id)?.map(|g| g.value())
         };
-        if !updates.is_empty() {
+
+        if let Some(key) = indexed_key {
             let mut table = write_txn.open_table(AUDIT_ENTRIES)?;
-            for (key, payload) in updates {
+            let updated = {
+                if let Some(val_guard) = table.get(key)? {
+                    let mut entry: StoredAuditEntry = serde_json::from_slice(val_guard.value())?;
+                    if !entry.rolled_back {
+                        entry.rolled_back = true;
+                        Some(serde_json::to_vec(&entry)?)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(payload) = updated {
                 table.insert(key, payload.as_slice())?;
+            }
+        } else {
+            // Backwards-compatible fallback for legacy databases created before AUDIT_ROLLBACK_INDEX.
+            let updates = {
+                let table = write_txn.open_table(AUDIT_ENTRIES)?;
+                collect_audit_rollback_updates(&table, rollback_id)?
+            };
+            if !updates.is_empty() {
+                let mut table = write_txn.open_table(AUDIT_ENTRIES)?;
+                for (key, payload) in updates {
+                    table.insert(key, payload.as_slice())?;
+                }
             }
         }
         write_txn.commit()?;
@@ -260,6 +308,14 @@ impl RedbStore {
                 }
             }
             order_table.insert(seq, snap.id.as_str())?;
+            let mut meta_tbl = write_txn.open_table(META)?;
+            let current_max = meta_tbl
+                .get(META_KEY_MAX_SEQ)?
+                .map(|g| g.value())
+                .unwrap_or(0);
+            if seq > current_max {
+                meta_tbl.insert(META_KEY_MAX_SEQ, seq)?;
+            }
 
             prune_old_rollbacks(&mut order_table, &mut meta_table, &mut blobs_table, cap)?;
         }
@@ -322,19 +378,35 @@ impl RedbStore {
     }
 }
 
-fn read_max_sequence(db: &Database) -> Result<u64, StorageError> {
-    let read_txn = db.begin_read()?;
-    let audit_table = read_txn.open_table(AUDIT_ENTRIES)?;
-    let order_table = read_txn.open_table(ROLLBACK_ORDER)?;
+fn read_or_init_max_sequence(db: &Database) -> Result<u64, StorageError> {
+    {
+        let read_txn = db.begin_read()?;
+        let meta_table = read_txn.open_table(META)?;
+        if let Some(guard) = meta_table.get(META_KEY_MAX_SEQ)? {
+            return Ok(guard.value());
+        }
+    }
 
+    // One-time migration fallback for existing databases without META_KEY_MAX_SEQ.
     let mut max_seq = 0u64;
-    for item in audit_table.iter()? {
-        let (k, _) = item?;
-        max_seq = max_seq.max(k.value().1);
+    {
+        let read_txn = db.begin_read()?;
+        let audit_table = read_txn.open_table(AUDIT_ENTRIES)?;
+        let order_table = read_txn.open_table(ROLLBACK_ORDER)?;
+        for item in audit_table.iter()? {
+            let (k, _) = item?;
+            max_seq = max_seq.max(k.value().1);
+        }
+        if let Some(last) = order_table.last()? {
+            max_seq = max_seq.max(last.0.value());
+        }
     }
-    if let Some(last) = order_table.last()? {
-        max_seq = max_seq.max(last.0.value());
+    let write_txn = db.begin_write()?;
+    {
+        let mut meta_table = write_txn.open_table(META)?;
+        meta_table.insert(META_KEY_MAX_SEQ, max_seq)?;
     }
+    write_txn.commit()?;
     Ok(max_seq)
 }
 

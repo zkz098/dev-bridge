@@ -266,21 +266,22 @@ fn apply_landlock_in_child(
     fail_closed: bool,
 ) -> std::io::Result<()> {
     use landlock::RulesetStatus;
+    use rustix::io::Errno;
 
     let Some(ruleset) = ruleset else {
-        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+        return Err(std::io::Error::from(Errno::INVAL));
     };
 
     match ruleset.restrict_self() {
         Ok(status) => {
             if fail_closed && status.ruleset == RulesetStatus::NotEnforced {
-                return Err(std::io::Error::from_raw_os_error(libc::ENOSYS));
+                return Err(std::io::Error::from(Errno::NOSYS));
             }
             Ok(())
         }
         Err(_) => {
             if fail_closed {
-                Err(std::io::Error::from_raw_os_error(libc::EPERM))
+                Err(std::io::Error::from(Errno::PERM))
             } else {
                 Ok(())
             }
