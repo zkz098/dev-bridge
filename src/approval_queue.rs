@@ -305,7 +305,8 @@ fn requires_human_approval(mode: ApprovalMode, req: &ApprovalRequest) -> bool {
         ApprovalMode::ShellAndOverwrite => match req.action {
             ApprovalAction::RunCommand
             | ApprovalAction::KillCommand
-            | ApprovalAction::DeleteFile => true,
+            | ApprovalAction::DeleteFile
+            | ApprovalAction::GitMutate => true,
             ApprovalAction::WriteFile | ApprovalAction::MoveFile => req
                 .details
                 .get("overwrite")

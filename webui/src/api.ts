@@ -8,7 +8,8 @@ export type ApprovalAction =
   | "delete_file"
   | "move_file"
   | "run_command"
-  | "kill_command";
+  | "kill_command"
+  | "git_mutate";
 export type ResolutionKind = "approve_once" | "approve_session" | "deny";
 export type TunnelStateKind = "stopped" | "starting" | "running" | "error";
 export type UpdateStateKind =

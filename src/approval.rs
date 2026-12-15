@@ -13,6 +13,7 @@ pub enum ApprovalAction {
     MoveFile,
     RunCommand,
     KillCommand,
+    GitMutate,
 }
 
 /// Request metadata passed to an [`ApprovalGate`].
