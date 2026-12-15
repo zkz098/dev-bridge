@@ -40,7 +40,6 @@ jobs:
       - name: Package & sign release with sigilup
         env:
           SIGILUP_SIGNING_KEY: ${{ secrets.SIGILUP_SIGNING_KEY }}
-          SIGILUP_SIGNING_KEY_PASSWORD: ${{ secrets.SIGILUP_SIGNING_KEY_PASSWORD }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           EPOCH="$(date +%s)"
@@ -69,8 +68,9 @@ jobs:
             --key "$SIGILUP_SIGNING_KEY" \
             "dist/dev-bridge-${VERSION}-linux-x86_64.tar.gz"
 
-      - uses: softprops/action-upload-release-asset@v2
+      - uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: |
             dist/dev-bridge-*-linux-x86_64.tar.gz
             dist/dev-bridge-*-linux-x86_64.tar.gz.hsig
