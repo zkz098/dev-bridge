@@ -1,5 +1,6 @@
 pub mod fs_read;
 pub mod fs_write;
+pub mod outline;
 pub mod patch;
 pub mod shell;
 
@@ -24,6 +25,7 @@ use self::fs_write::{
     DeleteFileParams, EditFileParams, MoveFileParams, MutationOutput, WriteFileParams,
     delete_file_impl, edit_file_impl, move_file_impl, write_file_impl,
 };
+use self::outline::{FileOutlineParams, file_outline_impl};
 use self::patch::{ApplyPatchParams, apply_patch_impl};
 use self::shell::{
     GetCommandStatusParams, KillCommandParams, RunCommandParams, get_command_status_impl,
@@ -128,6 +130,24 @@ impl DevBridgeServer {
         let sandbox = self.state.sandbox.read().await.clone();
         let res = search_files_impl(&sandbox, &params).await;
         self.record_audit(&actor, "search_files", &summary, &res, started, None)
+            .await;
+        to_tool_result(res)
+    }
+
+    #[tool(
+        description = "Extract a lightweight AST symbol outline (functions, structs, classes, methods, headings) with line ranges for a source file."
+    )]
+    async fn file_outline(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<FileOutlineParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let actor = extract_actor(&ctx);
+        let summary = params.path.clone();
+        let started = Instant::now();
+        let sandbox = self.state.sandbox.read().await.clone();
+        let res = file_outline_impl(&sandbox, &params).await;
+        self.record_audit(&actor, "file_outline", &summary, &res, started, None)
             .await;
         to_tool_result(res)
     }
@@ -388,7 +408,7 @@ impl ServerHandler for DevBridgeServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("dev-bridge", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Remote development MCP server scoped to configured workspace roots. Use read_file, list_dir, glob_files, search_files, write_file, edit_file, apply_patch, delete_file, move_file, run_command, get_command_status, and kill_command.",
+                "Remote development MCP server scoped to configured workspace roots. Use read_file, list_dir, glob_files, search_files, file_outline, write_file, edit_file, apply_patch, delete_file, move_file, run_command, get_command_status, and kill_command.",
             )
     }
 }

@@ -15,6 +15,7 @@ A Rust **Model Context Protocol (MCP)** server over **Streamable HTTP** (`rmcp` 
   - `list_dir` (`.gitignore`-aware via `ignore`)
   - `glob_files` (`.gitignore`-aware glob path matching)
   - `search_files` (regex search across workspace)
+  - `file_outline` (`tree-sitter` AST symbol outline for Rust, TS/TSX, JS/JSX, Python, Go, plus Markdown/TOML)
   - `write_file` (overwrite guard, auto-create parents, append mode, diff preview & rollback snapshot)
   - `edit_file` (exact search-and-replace with uniqueness check, diff preview & rollback snapshot)
   - `apply_patch` (atomic single/multi-file unified diff patch with dry-run validation & rollback snapshot)
