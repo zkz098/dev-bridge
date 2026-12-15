@@ -40,6 +40,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/update/check", post(check_update))
         .route("/update/apply", post(apply_update))
         .route("/audit", get(get_audit))
+        .route("/audit/{id}/rollback", post(rollback_audit))
         .route("/logs", get(get_logs))
         .route("/events", get(events_sse))
 }
@@ -293,6 +294,48 @@ async fn get_audit(
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let entries = state.audit.recent(limit).await;
     Json(serde_json::json!({ "entries": entries }))
+}
+
+async fn rollback_audit(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let started = std::time::Instant::now();
+    let sandbox = state.sandbox.read().await.clone();
+    match state.rollback.rollback(&id, &sandbox).await {
+        Ok(res) => {
+            state.audit.mark_rolled_back(&id).await;
+            state
+                .audit
+                .record(crate::audit::AuditEntry {
+                    timestamp: chrono::Utc::now(),
+                    actor: user.email,
+                    tool: "webui_rollback".to_string(),
+                    summary: format!(
+                        "{} (restored {}, removed {})",
+                        res.tool,
+                        res.restored.len(),
+                        res.removed.len()
+                    ),
+                    outcome: "ok".to_string(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    rollback_id: None,
+                    rolled_back: false,
+                })
+                .await;
+            (
+                StatusCode::OK,
+                Json(serde_json::to_value(res).unwrap_or_default()),
+            )
+                .into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
 }
 
 async fn get_logs(

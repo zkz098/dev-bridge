@@ -1,9 +1,20 @@
+use std::path::Path;
+
 use rmcp::schemars;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
 use crate::approval::{ApprovalAction, ApprovalDecision, ApprovalGate, ApprovalRequest};
+use crate::diff::{MAX_APPROVAL_DIFF_BYTES, unified_diff};
+use crate::rollback::{RollbackStore, capture_file_backup};
 use crate::sandbox::WorkspaceSandbox;
+
+/// Result returned by mutating file tools, pairing a message with an optional rollback ID.
+#[derive(Debug, Clone)]
+pub struct MutationOutput {
+    pub message: String,
+    pub rollback_id: Option<String>,
+}
 
 /// Parameters for `write_file`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -31,13 +42,34 @@ pub struct EditFileParams {
     pub replace_all: Option<bool>,
 }
 
+/// Parameters for `delete_file`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DeleteFileParams {
+    /// Existing file or directory path inside the workspace.
+    pub path: String,
+    /// Allow deleting a non-empty directory recursively (default false).
+    pub recursive: Option<bool>,
+}
+
+/// Parameters for `move_file`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct MoveFileParams {
+    /// Existing source file or directory path inside the workspace.
+    pub from: String,
+    /// Destination path inside the workspace.
+    pub to: String,
+    /// Allow overwriting an existing destination file (default false).
+    pub overwrite: Option<bool>,
+}
+
 /// Write or append a file inside the sandbox after approval check.
 pub async fn write_file_impl(
     sandbox: &WorkspaceSandbox,
     approval: &dyn ApprovalGate,
+    rollback: &RollbackStore,
     actor: &str,
     params: &WriteFileParams,
-) -> Result<String, String> {
+) -> Result<MutationOutput, String> {
     let overwrite = params.overwrite.unwrap_or(false);
     let append = params.append.unwrap_or(false);
     if overwrite && append {
@@ -55,6 +87,21 @@ pub async fn write_file_impl(
         ));
     }
 
+    let existing_text = read_optional_utf8(&resolved).await;
+    let next_text = if append {
+        let mut combined = existing_text.clone().unwrap_or_default();
+        combined.push_str(&params.content);
+        combined
+    } else {
+        params.content.clone()
+    };
+    let diff = unified_diff(
+        &params.path,
+        existing_text.as_deref().unwrap_or(""),
+        &next_text,
+        MAX_APPROVAL_DIFF_BYTES,
+    );
+
     ensure_approved(
         approval,
         actor,
@@ -65,9 +112,12 @@ pub async fn write_file_impl(
             "bytes": params.content.len(),
             "overwrite": overwrite,
             "append": append,
+            "diff": diff,
         }),
     )
     .await?;
+
+    let backup = capture_file_backup(&resolved).await.ok();
 
     if let Some(parent) = resolved.parent() {
         tokio::fs::create_dir_all(parent)
@@ -75,7 +125,7 @@ pub async fn write_file_impl(
             .map_err(|e| format!("failed to create parent directories: {e}"))?;
     }
 
-    if append {
+    let message = if append {
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -85,30 +135,45 @@ pub async fn write_file_impl(
         file.write_all(params.content.as_bytes())
             .await
             .map_err(|e| format!("failed to append file: {e}"))?;
-        Ok(format!(
+        format!(
             "Appended {} bytes to {}",
             params.content.len(),
             resolved.display()
-        ))
+        )
     } else {
         tokio::fs::write(&resolved, params.content.as_bytes())
             .await
             .map_err(|e| format!("failed to write file: {e}"))?;
-        Ok(format!(
+        format!(
             "Wrote {} bytes to {}",
             params.content.len(),
             resolved.display()
-        ))
-    }
+        )
+    };
+
+    let rollback_id = match backup {
+        Some(entry) => {
+            rollback
+                .record("write_file", resolved.display().to_string(), vec![entry])
+                .await
+        }
+        None => None,
+    };
+
+    Ok(MutationOutput {
+        message,
+        rollback_id,
+    })
 }
 
 /// Perform an exact search-and-replace edit on a text file inside the sandbox.
 pub async fn edit_file_impl(
     sandbox: &WorkspaceSandbox,
     approval: &dyn ApprovalGate,
+    rollback: &RollbackStore,
     actor: &str,
     params: &EditFileParams,
-) -> Result<String, String> {
+) -> Result<MutationOutput, String> {
     if params.target.is_empty() {
         return Err("`target` cannot be empty".to_string());
     }
@@ -131,6 +196,13 @@ pub async fn edit_file_impl(
         ));
     }
 
+    let updated = if replace_all {
+        current.replace(&params.target, &params.replacement)
+    } else {
+        current.replacen(&params.target, &params.replacement, 1)
+    };
+    let diff = unified_diff(&params.path, &current, &updated, MAX_APPROVAL_DIFF_BYTES);
+
     ensure_approved(
         approval,
         actor,
@@ -140,27 +212,225 @@ pub async fn edit_file_impl(
             "path": resolved.display().to_string(),
             "matches": matches,
             "replace_all": replace_all,
+            "diff": diff,
         }),
     )
     .await?;
 
-    let updated = if replace_all {
-        current.replace(&params.target, &params.replacement)
-    } else {
-        current.replacen(&params.target, &params.replacement, 1)
-    };
-
+    let backup = capture_file_backup(&resolved).await.ok();
     tokio::fs::write(&resolved, updated.as_bytes())
         .await
         .map_err(|e| format!("failed to write edited file: {e}"))?;
+
+    let rollback_id = match backup {
+        Some(entry) => {
+            rollback
+                .record("edit_file", resolved.display().to_string(), vec![entry])
+                .await
+        }
+        None => None,
+    };
+
     let count = if replace_all { matches } else { 1 };
-    Ok(format!(
-        "Replaced {count} occurrence(s) in {}",
-        resolved.display()
-    ))
+    Ok(MutationOutput {
+        message: format!("Replaced {count} occurrence(s) in {}", resolved.display()),
+        rollback_id,
+    })
 }
 
-async fn ensure_approved(
+/// Delete a file or directory inside the sandbox after approval check.
+pub async fn delete_file_impl(
+    sandbox: &WorkspaceSandbox,
+    approval: &dyn ApprovalGate,
+    rollback: &RollbackStore,
+    actor: &str,
+    params: &DeleteFileParams,
+) -> Result<MutationOutput, String> {
+    let resolved = sandbox
+        .resolve_existing(&params.path)
+        .map_err(|e| e.to_string())?;
+    if is_workspace_root(sandbox, &resolved) {
+        return Err("refusing to delete a configured workspace root".to_string());
+    }
+
+    let meta = tokio::fs::metadata(&resolved)
+        .await
+        .map_err(|e| format!("failed to stat `{}`: {e}", resolved.display()))?;
+    let recursive = params.recursive.unwrap_or(false);
+    if meta.is_dir() && !recursive {
+        return Err(format!(
+            "`{}` is a directory; set recursive=true to delete directories",
+            resolved.display()
+        ));
+    }
+
+    let diff = if meta.is_file() {
+        read_optional_utf8(&resolved)
+            .await
+            .map(|text| unified_diff(&params.path, &text, "", MAX_APPROVAL_DIFF_BYTES))
+    } else {
+        None
+    };
+
+    let mut details = serde_json::json!({
+        "path": resolved.display().to_string(),
+        "is_dir": meta.is_dir(),
+        "recursive": recursive,
+    });
+    if let Some(d) = diff {
+        details["diff"] = serde_json::Value::String(d);
+    }
+
+    ensure_approved(
+        approval,
+        actor,
+        ApprovalAction::DeleteFile,
+        resolved.display().to_string(),
+        details,
+    )
+    .await?;
+
+    let backup = if meta.is_file() {
+        capture_file_backup(&resolved).await.ok()
+    } else {
+        None
+    };
+
+    if meta.is_dir() {
+        tokio::fs::remove_dir_all(&resolved)
+            .await
+            .map_err(|e| format!("failed to delete directory: {e}"))?;
+    } else {
+        tokio::fs::remove_file(&resolved)
+            .await
+            .map_err(|e| format!("failed to delete file: {e}"))?;
+    }
+
+    let rollback_id = match backup {
+        Some(entry) => {
+            rollback
+                .record("delete_file", resolved.display().to_string(), vec![entry])
+                .await
+        }
+        None => None,
+    };
+
+    Ok(MutationOutput {
+        message: format!("Deleted {}", resolved.display()),
+        rollback_id,
+    })
+}
+
+/// Move or rename a file/directory inside the sandbox after approval check.
+pub async fn move_file_impl(
+    sandbox: &WorkspaceSandbox,
+    approval: &dyn ApprovalGate,
+    rollback: &RollbackStore,
+    actor: &str,
+    params: &MoveFileParams,
+) -> Result<MutationOutput, String> {
+    let src = sandbox
+        .resolve_existing(&params.from)
+        .map_err(|e| e.to_string())?;
+    if is_workspace_root(sandbox, &src) {
+        return Err("refusing to move a configured workspace root".to_string());
+    }
+    let dst = sandbox
+        .resolve_for_write(&params.to)
+        .map_err(|e| e.to_string())?;
+    let overwrite = params.overwrite.unwrap_or(false);
+
+    if dst.exists() && !overwrite {
+        return Err(format!(
+            "destination `{}` already exists; set overwrite=true to replace it",
+            dst.display()
+        ));
+    }
+
+    let mut details = serde_json::json!({
+        "from": src.display().to_string(),
+        "to": dst.display().to_string(),
+        "overwrite": overwrite,
+    });
+    if dst.exists()
+        && src.is_file()
+        && dst.is_file()
+        && let (Some(old_dst), Some(new_src)) = (
+            read_optional_utf8(&dst).await,
+            read_optional_utf8(&src).await,
+        )
+    {
+        details["diff"] = serde_json::Value::String(unified_diff(
+            &params.to,
+            &old_dst,
+            &new_src,
+            MAX_APPROVAL_DIFF_BYTES,
+        ));
+    }
+
+    ensure_approved(
+        approval,
+        actor,
+        ApprovalAction::MoveFile,
+        format!("{} -> {}", src.display(), dst.display()),
+        details,
+    )
+    .await?;
+
+    let mut backups = Vec::new();
+    if src.is_file()
+        && let Ok(src_bak) = capture_file_backup(&src).await
+        && let Ok(dst_bak) = capture_file_backup(&dst).await
+    {
+        backups.push(src_bak);
+        backups.push(dst_bak);
+    }
+
+    if let Some(parent) = dst.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("failed to create destination parent directories: {e}"))?;
+    }
+
+    tokio::fs::rename(&src, &dst).await.map_err(|e| {
+        format!(
+            "failed to move `{}` to `{}`: {e}",
+            src.display(),
+            dst.display()
+        )
+    })?;
+
+    let rollback_id = if !backups.is_empty() {
+        rollback
+            .record(
+                "move_file",
+                format!("{} -> {}", src.display(), dst.display()),
+                backups,
+            )
+            .await
+    } else {
+        None
+    };
+
+    Ok(MutationOutput {
+        message: format!("Moved {} to {}", src.display(), dst.display()),
+        rollback_id,
+    })
+}
+
+async fn read_optional_utf8(path: &Path) -> Option<String> {
+    let meta = tokio::fs::metadata(path).await.ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
+    }
+    tokio::fs::read_to_string(path).await.ok()
+}
+
+fn is_workspace_root(sandbox: &WorkspaceSandbox, path: &Path) -> bool {
+    sandbox.roots().iter().any(|root| root == path)
+}
+
+pub(crate) async fn ensure_approved(
     approval: &dyn ApprovalGate,
     actor: &str,
     action: ApprovalAction,
@@ -192,10 +462,12 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let sandbox = WorkspaceSandbox::new(vec![dir.path().to_path_buf()]).expect("sandbox");
         let gate = AutoApproveGate;
+        let rollback = RollbackStore::default();
 
-        write_file_impl(
+        let w = write_file_impl(
             &sandbox,
             &gate,
+            &rollback,
             "tester",
             &WriteFileParams {
                 path: "notes.txt".into(),
@@ -206,10 +478,12 @@ mod tests {
         )
         .await
         .expect("initial write");
+        assert!(w.rollback_id.is_some());
 
         let dup_err = write_file_impl(
             &sandbox,
             &gate,
+            &rollback,
             "tester",
             &WriteFileParams {
                 path: "notes.txt".into(),
@@ -225,6 +499,7 @@ mod tests {
         let ambig_err = edit_file_impl(
             &sandbox,
             &gate,
+            &rollback,
             "tester",
             &EditFileParams {
                 path: "notes.txt".into(),
@@ -237,9 +512,10 @@ mod tests {
         .expect_err("ambiguous match");
         assert!(ambig_err.contains("matched 2 times"));
 
-        edit_file_impl(
+        let e = edit_file_impl(
             &sandbox,
             &gate,
+            &rollback,
             "tester",
             &EditFileParams {
                 path: "notes.txt".into(),
@@ -250,8 +526,66 @@ mod tests {
         )
         .await
         .expect("unique edit");
+        assert!(e.rollback_id.is_some());
 
         let content = std::fs::read_to_string(dir.path().join("notes.txt")).expect("read");
         assert_eq!(content, "gamma\nbeta\nalpha\n");
+    }
+
+    #[tokio::test]
+    async fn move_and_delete_file_support_rollback() {
+        let dir = TempDir::new().expect("tempdir");
+        let sandbox = WorkspaceSandbox::new(vec![dir.path().to_path_buf()]).expect("sandbox");
+        let gate = AutoApproveGate;
+        let rollback = RollbackStore::default();
+
+        std::fs::write(dir.path().join("src.txt"), "hello").expect("seed");
+
+        let moved = move_file_impl(
+            &sandbox,
+            &gate,
+            &rollback,
+            "tester",
+            &MoveFileParams {
+                from: "src.txt".into(),
+                to: "sub/dst.txt".into(),
+                overwrite: None,
+            },
+        )
+        .await
+        .expect("move");
+        assert!(!dir.path().join("src.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("sub/dst.txt")).expect("read dst"),
+            "hello"
+        );
+
+        let deleted = delete_file_impl(
+            &sandbox,
+            &gate,
+            &rollback,
+            "tester",
+            &DeleteFileParams {
+                path: "sub/dst.txt".into(),
+                recursive: None,
+            },
+        )
+        .await
+        .expect("delete");
+        assert!(!dir.path().join("sub/dst.txt").exists());
+
+        // Rollback delete then move.
+        rollback
+            .rollback(deleted.rollback_id.as_deref().expect("del id"), &sandbox)
+            .await
+            .expect("rollback delete");
+        assert!(dir.path().join("sub/dst.txt").exists());
+
+        rollback
+            .rollback(moved.rollback_id.as_deref().expect("move id"), &sandbox)
+            .await
+            .expect("rollback move");
+        assert!(dir.path().join("src.txt").exists());
+        assert!(!dir.path().join("sub/dst.txt").exists());
     }
 }

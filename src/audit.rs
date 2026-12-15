@@ -14,6 +14,9 @@ pub struct AuditEntry {
     pub summary: String,
     pub outcome: String,
     pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rollback_id: Option<String>,
+    pub rolled_back: bool,
 }
 
 /// Bounded in-memory ring-buffer audit log paired with structured tracing output.
@@ -40,6 +43,7 @@ impl AuditLog {
             summary = %entry.summary,
             outcome = %entry.outcome,
             duration_ms = entry.duration_ms,
+            rollback_id = ?entry.rollback_id,
             "mcp_audit"
         );
         let mut guard = self.entries.write().await;
@@ -47,6 +51,16 @@ impl AuditLog {
             guard.pop_front();
         }
         guard.push_back(entry);
+    }
+
+    /// Mark the audit entry matching `rollback_id` as rolled back.
+    pub async fn mark_rolled_back(&self, rollback_id: &str) {
+        let mut guard = self.entries.write().await;
+        for entry in guard.iter_mut() {
+            if entry.rollback_id.as_deref() == Some(rollback_id) {
+                entry.rolled_back = true;
+            }
+        }
     }
 
     /// Return up to `limit` most recent audit entries (newest first).
@@ -71,6 +85,8 @@ mod tests {
                 summary: format!("file_{i}"),
                 outcome: "ok".into(),
                 duration_ms: i,
+                rollback_id: None,
+                rolled_back: false,
             })
             .await;
         }

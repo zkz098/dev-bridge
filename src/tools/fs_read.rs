@@ -1,6 +1,8 @@
 use std::io::Read;
 use std::path::Path;
 
+use base64::Engine;
+use globset::Glob;
 use ignore::WalkBuilder;
 use regex::Regex;
 use rmcp::schemars;
@@ -10,18 +12,30 @@ use crate::sandbox::WorkspaceSandbox;
 
 const DEFAULT_MAX_READ_BYTES: usize = 65_536;
 const HARD_MAX_READ_BYTES: usize = 512 * 1024;
+const MAX_IMAGE_READ_BYTES: u64 = 5 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8192;
+
+/// Output returned by [`read_file_impl`] supporting UTF-8 text and multimodal images.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadFileOutput {
+    Text(String),
+    Image {
+        mime_type: String,
+        data_base64: String,
+        description: String,
+    },
+}
 
 /// Parameters for `read_file`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ReadFileParams {
     /// File path (absolute inside workspace or relative to primary workspace root).
     pub path: String,
-    /// Optional 1-based starting line number (inclusive).
+    /// Optional 1-based starting line number (inclusive, text files only).
     pub start_line: Option<usize>,
-    /// Optional 1-based ending line number (inclusive).
+    /// Optional 1-based ending line number (inclusive, text files only).
     pub end_line: Option<usize>,
-    /// Maximum UTF-8 bytes to return (default 65536, max 524288).
+    /// Maximum UTF-8 bytes to return (default 65536, max 524288, text files only).
     pub max_bytes: Option<usize>,
 }
 
@@ -36,6 +50,19 @@ pub struct ListDirParams {
     pub include_hidden: Option<bool>,
 }
 
+/// Parameters for `glob_files`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct GlobFilesParams {
+    /// Glob pattern matched against relative paths (e.g. `**/*.rs`, `src/**/*.tsx`).
+    pub pattern: String,
+    /// Base directory to search (defaults to primary workspace root).
+    pub path: Option<String>,
+    /// Include hidden files and directories (default false).
+    pub include_hidden: Option<bool>,
+    /// Maximum number of matching paths to return (default 200, max 1000).
+    pub max_results: Option<usize>,
+}
+
 /// Parameters for `search_files`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchFilesParams {
@@ -47,11 +74,11 @@ pub struct SearchFilesParams {
     pub max_results: Option<usize>,
 }
 
-/// Read a UTF-8 text file (or line range) within the sandbox.
+/// Read a UTF-8 text file (or supported image file) within the sandbox.
 pub async fn read_file_impl(
     sandbox: &WorkspaceSandbox,
     params: &ReadFileParams,
-) -> Result<String, String> {
+) -> Result<ReadFileOutput, String> {
     let resolved = sandbox
         .resolve_existing(&params.path)
         .map_err(|e| e.to_string())?;
@@ -80,16 +107,29 @@ fn read_file_sync(
     start_line: usize,
     end_line: Option<usize>,
     max_bytes: usize,
-) -> Result<String, String> {
+) -> Result<ReadFileOutput, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("failed to stat file: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("`{}` is not a regular file", path.display()));
+    }
+
     let mut file = std::fs::File::open(path).map_err(|e| format!("failed to open file: {e}"))?;
     let mut head = [0u8; BINARY_SNIFF_BYTES];
     let n = file
         .read(&mut head)
         .map_err(|e| format!("failed to read file: {e}"))?;
+
+    if let Some(mime) = detect_supported_image_mime(path, &head[..n]) {
+        return read_image_sync(path, mime, meta.len());
+    }
+
     if head[..n].contains(&0) {
+        let mime = mime_guess::from_path(path).first_or_octet_stream();
         return Err(format!(
-            "refusing to read binary file `{}` (contains NUL bytes)",
-            path.display()
+            "refusing to read binary file `{}` (mime: {}, size: {} bytes)",
+            path.display(),
+            mime,
+            meta.len()
         ));
     }
 
@@ -124,7 +164,46 @@ fn read_file_sync(
     if truncated {
         out.push_str("\n... [output truncated at max_bytes]\n");
     }
-    Ok(out)
+    Ok(ReadFileOutput::Text(out))
+}
+
+fn read_image_sync(path: &Path, mime: &'static str, size: u64) -> Result<ReadFileOutput, String> {
+    if size > MAX_IMAGE_READ_BYTES {
+        return Err(format!(
+            "image `{}` is too large ({size} bytes; max {MAX_IMAGE_READ_BYTES} bytes)",
+            path.display()
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read image: {e}"))?;
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(ReadFileOutput::Image {
+        mime_type: mime.to_string(),
+        data_base64,
+        description: format!("Image `{}` ({mime}, {} bytes)", path.display(), bytes.len()),
+    })
+}
+
+fn detect_supported_image_mime(path: &Path, head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
 }
 
 /// List directory entries respecting `.gitignore` within the sandbox.
@@ -175,6 +254,73 @@ fn list_dir_sync(root: &Path, max_depth: usize, include_hidden: bool) -> Result<
         }
     }
     Ok(entries.join("\n"))
+}
+
+/// Find files matching a glob pattern within the sandbox, respecting `.gitignore`.
+pub async fn glob_files_impl(
+    sandbox: &WorkspaceSandbox,
+    params: &GlobFilesParams,
+) -> Result<String, String> {
+    let matcher = Glob::new(params.pattern.trim())
+        .map_err(|e| format!("invalid glob pattern: {e}"))?
+        .compile_matcher();
+    let target = match params.path.as_deref() {
+        Some(p) if !p.trim().is_empty() => {
+            sandbox.resolve_existing(p).map_err(|e| e.to_string())?
+        }
+        _ => sandbox.primary_root().to_path_buf(),
+    };
+    let include_hidden = params.include_hidden.unwrap_or(false);
+    let max_results = params.max_results.unwrap_or(200).clamp(1, 1000);
+
+    tokio::task::spawn_blocking(move || {
+        glob_files_sync(&target, &matcher, include_hidden, max_results)
+    })
+    .await
+    .map_err(|e| format!("glob_files task failed: {e}"))?
+}
+
+fn glob_files_sync(
+    root: &Path,
+    matcher: &globset::GlobMatcher,
+    include_hidden: bool,
+    max_results: usize,
+) -> Result<String, String> {
+    if !root.is_dir() {
+        return Err(format!("`{}` is not a directory", root.display()));
+    }
+    let mut matches = Vec::new();
+    let walker = WalkBuilder::new(root)
+        .hidden(!include_hidden)
+        .git_ignore(true)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .build();
+
+    for result in walker {
+        let Ok(entry) = result else {
+            continue;
+        };
+        let path = entry.path();
+        if path == root {
+            continue;
+        }
+        let rel = path.strip_prefix(root).unwrap_or(path);
+        let normalized = rel.to_string_lossy().replace('\\', "/");
+        if matcher.is_match(&normalized) {
+            let suffix = if path.is_dir() { "/" } else { "" };
+            matches.push(format!("{normalized}{suffix}"));
+            if matches.len() >= max_results {
+                matches.push(format!("... [truncated at {max_results} entries]"));
+                break;
+            }
+        }
+    }
+
+    if matches.is_empty() {
+        Ok("No matching files found.".to_string())
+    } else {
+        Ok(matches.join("\n"))
+    }
 }
 
 /// Search text files in the workspace using a regular expression.
@@ -257,10 +403,12 @@ mod tests {
     use tempfile::TempDir;
 
     #[tokio::test]
-    async fn read_file_ranges_and_rejects_binary() {
+    async fn read_file_ranges_image_and_rejects_other_binary() {
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\nfour\n").expect("write text");
         std::fs::write(dir.path().join("bin.dat"), b"\x00\x01\x02").expect("write bin");
+        let tiny_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        std::fs::write(dir.path().join("shot.png"), tiny_png).expect("write png");
         let sandbox = WorkspaceSandbox::new(vec![dir.path().to_path_buf()]).expect("sandbox");
 
         let slice = read_file_impl(
@@ -274,9 +422,35 @@ mod tests {
         )
         .await
         .expect("read slice");
-        assert!(slice.contains("2 | two"));
-        assert!(slice.contains("3 | three"));
-        assert!(!slice.contains("1 | one"));
+        let ReadFileOutput::Text(slice_text) = slice else {
+            panic!("expected text output");
+        };
+        assert!(slice_text.contains("2 | two"));
+        assert!(slice_text.contains("3 | three"));
+        assert!(!slice_text.contains("1 | one"));
+
+        let img = read_file_impl(
+            &sandbox,
+            &ReadFileParams {
+                path: "shot.png".into(),
+                start_line: None,
+                end_line: None,
+                max_bytes: None,
+            },
+        )
+        .await
+        .expect("read image");
+        match img {
+            ReadFileOutput::Image {
+                mime_type,
+                data_base64,
+                ..
+            } => {
+                assert_eq!(mime_type, "image/png");
+                assert!(!data_base64.is_empty());
+            }
+            _ => panic!("expected image output"),
+        }
 
         let bin_err = read_file_impl(
             &sandbox,
@@ -293,10 +467,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_and_search_work_inside_workspace() {
+    async fn list_glob_and_search_work_inside_workspace() {
         let dir = TempDir::new().expect("tempdir");
         std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
         std::fs::write(dir.path().join("src/lib.rs"), "pub fn ping() {}\n").expect("write");
+        std::fs::write(dir.path().join("README.md"), "# demo\n").expect("write readme");
         let sandbox = WorkspaceSandbox::new(vec![dir.path().to_path_buf()]).expect("sandbox");
 
         let listing = list_dir_impl(
@@ -311,6 +486,19 @@ mod tests {
         .expect("list");
         assert!(listing.contains("src/"));
         assert!(listing.contains("src/lib.rs"));
+
+        let globbed = glob_files_impl(
+            &sandbox,
+            &GlobFilesParams {
+                pattern: "**/*.rs".into(),
+                path: None,
+                include_hidden: None,
+                max_results: None,
+            },
+        )
+        .await
+        .expect("glob");
+        assert_eq!(globbed.trim(), "src/lib.rs");
 
         let found = search_files_impl(
             &sandbox,

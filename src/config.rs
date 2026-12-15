@@ -106,6 +106,10 @@ pub struct ShellConfig {
     pub default_max_output_bytes: usize,
     /// Maximum number of concurrent or retained background tasks.
     pub max_tasks: usize,
+    /// Maximum total runtime in seconds before a background task is automatically killed (`0` disables).
+    pub max_runtime_secs: u64,
+    /// Seconds to retain finished tasks before automatic eviction (`0` disables TTL cleanup).
+    pub completed_task_ttl_secs: u64,
     /// Environment variable prefixes/names stripped from child shell processes.
     pub scrub_env_prefixes: Vec<String>,
 }
@@ -276,6 +280,8 @@ impl Default for ShellConfig {
             max_wait_secs: 60,
             default_max_output_bytes: 32 * 1024,
             max_tasks: 64,
+            max_runtime_secs: 600,
+            completed_task_ttl_secs: 1800,
             scrub_env_prefixes: vec![
                 "CF_".to_string(),
                 "CLOUDFLARE_".to_string(),

@@ -55,6 +55,11 @@ export function TasksTab(props: Props) {
                   <Show when={task.exit_code !== null}>
                     <span class="badge">exit {task.exit_code}</span>
                   </Show>
+                  <Show when={task.truncated}>
+                    <span class="badge warn">
+                      tail ({task.dropped_bytes}B dropped)
+                    </span>
+                  </Show>
                   <code class="muted">{task.task_id}</code>
                 </div>
                 <Show when={task.status === "running"}>

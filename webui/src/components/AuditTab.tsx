@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
-import type { AuditEntry } from "../api";
+import { api, type AuditEntry } from "../api";
 
 interface Props {
   entries: AuditEntry[];
@@ -8,6 +8,8 @@ interface Props {
 
 export function AuditTab(props: Props) {
   const [filter, setFilter] = createSignal("");
+  const [busyId, setBusyId] = createSignal<string | null>(null);
+  const [banner, setBanner] = createSignal<{ kind: "success" | "error"; text: string } | null>(null);
 
   const filtered = createMemo(() => {
     const q = filter().trim().toLowerCase();
@@ -20,6 +22,25 @@ export function AuditTab(props: Props) {
         e.outcome.toLowerCase().includes(q),
     );
   });
+
+  const handleRollback = async (entry: AuditEntry) => {
+    if (!entry.rollback_id) return;
+    if (!window.confirm(`Rollback ${entry.tool} (${entry.summary})?`)) return;
+    setBusyId(entry.rollback_id);
+    setBanner(null);
+    try {
+      const res = await api.rollbackAudit(entry.rollback_id);
+      setBanner({
+        kind: "success",
+        text: `Rolled back ${res.tool}: restored ${res.restored.length} file(s), removed ${res.removed.length} file(s).`,
+      });
+      props.onRefresh();
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   return (
     <div class="card">
@@ -37,6 +58,10 @@ export function AuditTab(props: Props) {
         </div>
       </div>
 
+      <Show when={banner()}>
+        {(b) => <div class={`banner ${b().kind}`}>{b().text}</div>}
+      </Show>
+
       <Show
         when={filtered().length > 0}
         fallback={<p class="muted">No audit entries match.</p>}
@@ -51,6 +76,7 @@ export function AuditTab(props: Props) {
                 <th>Summary</th>
                 <th>Outcome</th>
                 <th>Duration</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -67,6 +93,25 @@ export function AuditTab(props: Props) {
                       </span>
                     </td>
                     <td class="muted">{entry.duration_ms}ms</td>
+                    <td>
+                      <Show when={entry.rollback_id}>
+                        {(rbId) => (
+                          <Show
+                            when={!entry.rolled_back}
+                            fallback={<span class="badge">rolled back</span>}
+                          >
+                            <button
+                              class="btn"
+                              style="padding: 3px 9px; font-size: 0.78rem;"
+                              disabled={busyId() === rbId()}
+                              onClick={() => handleRollback(entry)}
+                            >
+                              {busyId() === rbId() ? "Rolling back..." : "Rollback"}
+                            </button>
+                          </Show>
+                        )}
+                      </Show>
+                    </td>
                   </tr>
                 )}
               </For>

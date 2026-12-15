@@ -27,6 +27,8 @@ export function ConfigTab(props: Props) {
   const [maxWait, setMaxWait] = createSignal(60);
   const [maxOutput, setMaxOutput] = createSignal(32768);
   const [maxTasks, setMaxTasks] = createSignal(64);
+  const [maxRuntime, setMaxRuntime] = createSignal(600);
+  const [completedTtl, setCompletedTtl] = createSignal(1800);
   const [scrubPrefixes, setScrubPrefixes] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [banner, setBanner] = createSignal<{ kind: "success" | "error"; text: string } | null>(null);
@@ -45,6 +47,8 @@ export function ConfigTab(props: Props) {
     setMaxWait(cfg.shell.max_wait_secs);
     setMaxOutput(cfg.shell.default_max_output_bytes);
     setMaxTasks(cfg.shell.max_tasks);
+    setMaxRuntime(cfg.shell.max_runtime_secs);
+    setCompletedTtl(cfg.shell.completed_task_ttl_secs);
     setScrubPrefixes(arrayToLines(cfg.shell.scrub_env_prefixes));
   });
 
@@ -68,6 +72,8 @@ export function ConfigTab(props: Props) {
           max_wait_secs: Number(maxWait()),
           default_max_output_bytes: Number(maxOutput()),
           max_tasks: Number(maxTasks()),
+          max_runtime_secs: Number(maxRuntime()),
+          completed_task_ttl_secs: Number(completedTtl()),
           scrub_env_prefixes: linesToArray(scrubPrefixes()),
         },
       });
@@ -207,6 +213,26 @@ export function ConfigTab(props: Props) {
               max="512"
               value={maxTasks()}
               onInput={(e) => setMaxTasks(Number(e.currentTarget.value))}
+            />
+          </label>
+          <label class="field">
+            Max Task Runtime (secs, 0 = unlimited)
+            <input
+              type="number"
+              min="0"
+              max="86400"
+              value={maxRuntime()}
+              onInput={(e) => setMaxRuntime(Number(e.currentTarget.value))}
+            />
+          </label>
+          <label class="field">
+            Completed Task TTL (secs, 0 = disabled)
+            <input
+              type="number"
+              min="0"
+              max="86400"
+              value={completedTtl()}
+              onInput={(e) => setCompletedTtl(Number(e.currentTarget.value))}
             />
           </label>
         </div>

@@ -239,3 +239,45 @@ th {
 
 .banner.error { border-color: var(--red); color: #ffa198; }
 .banner.success { border-color: var(--green); color: #7ee787; }
+
+.diff-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 0;
+  margin: 8px 0;
+  overflow-x: auto;
+  max-height: 320px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.diff-line {
+  padding: 0 10px;
+  white-space: pre;
+}
+
+.diff-add {
+  background: rgba(63, 185, 80, 0.16);
+  color: #7ee787;
+}
+
+.diff-del {
+  background: rgba(248, 81, 73, 0.16);
+  color: #ffa198;
+}
+
+.diff-hunk {
+  background: rgba(88, 166, 255, 0.12);
+  color: var(--accent);
+}
+
+.diff-meta {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.diff-ctx {
+  color: var(--text);
+}

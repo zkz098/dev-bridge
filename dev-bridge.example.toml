@@ -62,6 +62,8 @@ default_wait_secs = 30
 max_wait_secs = 60
 default_max_output_bytes = 32768
 max_tasks = 64
+max_runtime_secs = 600
+completed_task_ttl_secs = 1800
 scrub_env_prefixes = [
   "CF_",
   "CLOUDFLARE_",

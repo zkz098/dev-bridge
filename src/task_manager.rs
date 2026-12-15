@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -20,6 +20,7 @@ pub enum TaskStatus {
     Running,
     Completed,
     Killed,
+    TimedOut,
     FailedToSpawn,
 }
 
@@ -33,6 +34,7 @@ pub struct TaskSnapshot {
     pub stdout: String,
     pub stderr: String,
     pub truncated: bool,
+    pub dropped_bytes: usize,
 }
 
 /// Errors produced by [`TaskManager`].
@@ -53,40 +55,66 @@ struct TaskRecord {
     exit_code: Option<i32>,
     stdout: OutputBuffer,
     stderr: OutputBuffer,
+    finished_at: Option<Instant>,
     done_notify: Arc<Notify>,
 }
 
+/// Ring/tail byte buffer retaining the most recent `max_bytes` of stream output.
 struct OutputBuffer {
-    bytes: Vec<u8>,
+    bytes: VecDeque<u8>,
     max_bytes: usize,
     truncated: bool,
+    dropped_bytes: usize,
 }
 
 impl OutputBuffer {
     fn new(max_bytes: usize) -> Self {
+        let cap = max_bytes.max(1024);
         Self {
-            bytes: Vec::new(),
-            max_bytes: max_bytes.max(1024),
+            bytes: VecDeque::with_capacity(cap.min(65_536)),
+            max_bytes: cap,
             truncated: false,
+            dropped_bytes: 0,
         }
     }
 
     fn push(&mut self, chunk: &[u8]) {
-        if self.bytes.len() >= self.max_bytes {
-            self.truncated = true;
+        if chunk.is_empty() {
             return;
         }
-        let remaining = self.max_bytes - self.bytes.len();
-        if chunk.len() <= remaining {
-            self.bytes.extend_from_slice(chunk);
-        } else {
-            self.bytes.extend_from_slice(&chunk[..remaining]);
+        if chunk.len() >= self.max_bytes {
+            let overflow = self.bytes.len() + (chunk.len() - self.max_bytes);
+            self.bytes.clear();
+            self.bytes.extend(&chunk[chunk.len() - self.max_bytes..]);
             self.truncated = true;
+            self.dropped_bytes = self.dropped_bytes.saturating_add(overflow);
+            return;
         }
+
+        let total = self.bytes.len() + chunk.len();
+        if total > self.max_bytes {
+            let drop_count = total - self.max_bytes;
+            self.bytes.drain(..drop_count);
+            self.truncated = true;
+            self.dropped_bytes = self.dropped_bytes.saturating_add(drop_count);
+        }
+        self.bytes.extend(chunk);
     }
 
     fn as_lossy_string(&self) -> String {
-        String::from_utf8_lossy(&self.bytes).into_owned()
+        let mut raw: Vec<u8> = self.bytes.iter().copied().collect();
+        if self.truncated {
+            // Skip any orphaned UTF-8 continuation bytes at the ring-buffer cut boundary.
+            let skip = raw
+                .iter()
+                .take(4)
+                .take_while(|&&b| (b & 0b1100_0000) == 0b1000_0000)
+                .count();
+            if skip > 0 {
+                raw.drain(..skip);
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
     }
 }
 
@@ -110,10 +138,12 @@ impl TaskManager {
         *self.config.write().await = config;
     }
 
-    /// Return snapshots of all tracked tasks (for WebUI inspection).
+    /// Return snapshots of all tracked tasks (for WebUI inspection), pruning expired ones first.
     pub async fn list_tasks(&self) -> Vec<TaskSnapshot> {
+        let ttl_secs = self.config.read().await.completed_task_ttl_secs;
         let entries: Vec<(String, Arc<Mutex<TaskRecord>>)> = {
-            let guard = self.tasks.lock().await;
+            let mut guard = self.tasks.lock().await;
+            prune_expired_tasks(&mut guard, ttl_secs);
             guard
                 .iter()
                 .map(|(id, rec)| (id.clone(), Arc::clone(rec)))
@@ -163,12 +193,24 @@ impl TaskManager {
             exit_code: None,
             stdout: OutputBuffer::new(output_cap),
             stderr: OutputBuffer::new(output_cap),
+            finished_at: None,
             done_notify: Arc::clone(&done_notify),
         }));
 
-        self.insert_record(task_id.clone(), Arc::clone(&record), cfg.max_tasks)
-            .await;
-        spawn_task_monitors(child, stdout_pipe, stderr_pipe, Arc::clone(&record));
+        self.insert_record(
+            task_id.clone(),
+            Arc::clone(&record),
+            cfg.max_tasks,
+            cfg.completed_task_ttl_secs,
+        )
+        .await;
+        spawn_task_monitors(
+            child,
+            stdout_pipe,
+            stderr_pipe,
+            Arc::clone(&record),
+            cfg.max_runtime_secs,
+        );
 
         let _ = tokio::time::timeout(Duration::from_secs(wait_limit), done_notify.notified()).await;
         let guard = record.lock().await;
@@ -192,6 +234,7 @@ impl TaskManager {
             }
             // Mark Killed before signaling so `child.wait()` does not overwrite it with Completed.
             guard.status = TaskStatus::Killed;
+            guard.finished_at = Some(Instant::now());
             guard.pid
         };
 
@@ -209,8 +252,10 @@ impl TaskManager {
         task_id: String,
         record: Arc<Mutex<TaskRecord>>,
         max_tasks: usize,
+        ttl_secs: u64,
     ) {
         let mut guard = self.tasks.lock().await;
+        prune_expired_tasks(&mut guard, ttl_secs);
         if guard.len() >= max_tasks {
             prune_finished_tasks(&mut guard);
         }
@@ -265,6 +310,7 @@ fn spawn_task_monitors(
     stdout_pipe: Option<tokio::process::ChildStdout>,
     stderr_pipe: Option<tokio::process::ChildStderr>,
     record: Arc<Mutex<TaskRecord>>,
+    max_runtime_secs: u64,
 ) {
     tokio::spawn(async move {
         let out_handle = stdout_pipe.map(|pipe| {
@@ -280,7 +326,10 @@ fn spawn_task_monitors(
             })
         });
 
-        let wait_res = child.wait().await;
+        let pid = child.id();
+        let (timed_out, wait_res) =
+            wait_with_runtime_limit(&mut child, pid, max_runtime_secs).await;
+
         if let Some(h) = out_handle {
             let _ = h.await;
         }
@@ -289,21 +338,54 @@ fn spawn_task_monitors(
         }
 
         let mut guard = record.lock().await;
-        match wait_res {
-            Ok(status) => {
-                if guard.status == TaskStatus::Running {
-                    guard.status = TaskStatus::Completed;
-                }
-                guard.exit_code = status.code();
+        if timed_out {
+            if guard.status == TaskStatus::Running {
+                guard.status = TaskStatus::TimedOut;
+                let msg = format!(
+                    "\n[dev-bridge] task terminated after max_runtime_secs ({max_runtime_secs}s)\n"
+                );
+                guard.stderr.push(msg.as_bytes());
             }
-            Err(_) => {
-                if guard.status == TaskStatus::Running {
-                    guard.status = TaskStatus::FailedToSpawn;
+        } else {
+            match wait_res {
+                Ok(status) => {
+                    if guard.status == TaskStatus::Running {
+                        guard.status = TaskStatus::Completed;
+                    }
+                    guard.exit_code = status.code();
+                }
+                Err(_) => {
+                    if guard.status == TaskStatus::Running {
+                        guard.status = TaskStatus::FailedToSpawn;
+                    }
                 }
             }
         }
+        if guard.finished_at.is_none() {
+            guard.finished_at = Some(Instant::now());
+        }
         guard.done_notify.notify_waiters();
     });
+}
+
+async fn wait_with_runtime_limit(
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+    max_runtime_secs: u64,
+) -> (bool, std::io::Result<std::process::ExitStatus>) {
+    if max_runtime_secs == 0 {
+        return (false, child.wait().await);
+    }
+    match tokio::time::timeout(Duration::from_secs(max_runtime_secs), child.wait()).await {
+        Ok(res) => (false, res),
+        Err(_) => {
+            if let Some(pid) = pid {
+                terminate_process_group(pid).await;
+            }
+            let res = child.wait().await;
+            (true, res)
+        }
+    }
 }
 
 async fn pump_stream<R: AsyncRead + Unpin>(
@@ -357,6 +439,30 @@ fn snapshot_from_record(task_id: &str, guard: &TaskRecord) -> TaskSnapshot {
         stdout: guard.stdout.as_lossy_string(),
         stderr: guard.stderr.as_lossy_string(),
         truncated: guard.stdout.truncated || guard.stderr.truncated,
+        dropped_bytes: guard
+            .stdout
+            .dropped_bytes
+            .saturating_add(guard.stderr.dropped_bytes),
+    }
+}
+
+fn prune_expired_tasks(tasks: &mut HashMap<String, Arc<Mutex<TaskRecord>>>, ttl_secs: u64) {
+    if ttl_secs == 0 {
+        return;
+    }
+    let ttl = Duration::from_secs(ttl_secs);
+    let expired_keys: Vec<String> = tasks
+        .iter()
+        .filter_map(|(k, v)| {
+            v.try_lock().ok().and_then(|g| {
+                (g.status != TaskStatus::Running
+                    && g.finished_at.is_some_and(|t| t.elapsed() >= ttl))
+                .then(|| k.clone())
+            })
+        })
+        .collect();
+    for key in expired_keys {
+        tasks.remove(&key);
     }
 }
 
@@ -379,6 +485,22 @@ fn prune_finished_tasks(tasks: &mut HashMap<String, Arc<Mutex<TaskRecord>>>) {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn output_buffer_retains_tail_and_tracks_dropped_bytes() {
+        let mut buf = OutputBuffer::new(1024);
+        let head = "A".repeat(900);
+        let tail = "TAIL_MARKER_12345";
+        buf.push(head.as_bytes());
+        buf.push("B".repeat(1100).as_bytes());
+        buf.push(tail.as_bytes());
+
+        assert!(buf.truncated);
+        assert_eq!(buf.dropped_bytes, 900 + 1100 + tail.len() - 1024);
+        let rendered = buf.as_lossy_string();
+        assert!(rendered.ends_with(tail));
+        assert!(!rendered.starts_with('A'));
+    }
 
     #[tokio::test]
     async fn fast_command_completes_synchronously() {
@@ -405,5 +527,40 @@ mod tests {
 
         let killed = mgr.kill_task(&snap.task_id).await.expect("kill task");
         assert_eq!(killed.status, TaskStatus::Killed);
+    }
+
+    #[tokio::test]
+    async fn max_runtime_kills_task_with_timed_out_status() {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg = ShellConfig {
+            max_runtime_secs: 1,
+            ..Default::default()
+        };
+        let mgr = TaskManager::new(cfg);
+        let snap = mgr
+            .run_command("sleep 10", dir.path(), Some(5), None)
+            .await
+            .expect("run timed out command");
+        assert_eq!(snap.status, TaskStatus::TimedOut);
+        assert!(snap.stderr.contains("max_runtime_secs"));
+    }
+
+    #[tokio::test]
+    async fn completed_tasks_evicted_after_ttl() {
+        let dir = TempDir::new().expect("tempdir");
+        let cfg = ShellConfig {
+            completed_task_ttl_secs: 1,
+            ..Default::default()
+        };
+        let mgr = TaskManager::new(cfg);
+        let snap = mgr
+            .run_command("printf 'done'", dir.path(), Some(5), None)
+            .await
+            .expect("run command");
+        assert_eq!(snap.status, TaskStatus::Completed);
+        assert_eq!(mgr.list_tasks().await.len(), 1);
+
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(mgr.list_tasks().await.is_empty());
     }
 }

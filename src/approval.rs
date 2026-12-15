@@ -8,6 +8,9 @@ use tracing::info;
 pub enum ApprovalAction {
     WriteFile,
     EditFile,
+    ApplyPatch,
+    DeleteFile,
+    MoveFile,
     RunCommand,
     KillCommand,
 }

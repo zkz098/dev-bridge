@@ -1,5 +1,12 @@
 export type ApprovalMode = "auto_approve" | "shell_and_overwrite" | "all_mutations";
-export type ApprovalAction = "write_file" | "edit_file" | "run_command" | "kill_command";
+export type ApprovalAction =
+  | "write_file"
+  | "edit_file"
+  | "apply_patch"
+  | "delete_file"
+  | "move_file"
+  | "run_command"
+  | "kill_command";
 export type ResolutionKind = "approve_once" | "approve_session" | "deny";
 export type TunnelStateKind = "stopped" | "starting" | "running" | "error";
 export type UpdateStateKind =
@@ -35,6 +42,8 @@ export interface ShellConfig {
   max_wait_secs: number;
   default_max_output_bytes: number;
   max_tasks: number;
+  max_runtime_secs: number;
+  completed_task_ttl_secs: number;
   scrub_env_prefixes: string[];
 }
 
@@ -146,11 +155,12 @@ export interface ApprovalsResponse {
 export interface TaskSnapshot {
   task_id: string;
   command: string;
-  status: "running" | "completed" | "killed" | "failed_to_spawn";
+  status: "running" | "completed" | "killed" | "timed_out" | "failed_to_spawn";
   exit_code: number | null;
   stdout: string;
   stderr: string;
   truncated: boolean;
+  dropped_bytes: number;
 }
 
 export interface AuditEntry {
@@ -160,6 +170,15 @@ export interface AuditEntry {
   summary: string;
   outcome: string;
   duration_ms: number;
+  rollback_id?: string;
+  rolled_back: boolean;
+}
+
+export interface RollbackResult {
+  id: string;
+  tool: string;
+  restored: string[];
+  removed: string[];
 }
 
 export interface LogEntry {
@@ -220,6 +239,10 @@ export const api = {
   restartTunnel: () =>
     requestJson<TunnelStatusSnapshot>("/api/tunnel/restart", { method: "POST" }),
   getAudit: (limit = 100) => requestJson<{ entries: AuditEntry[] }>(`/api/audit?limit=${limit}`),
+  rollbackAudit: (rollbackId: string) =>
+    requestJson<RollbackResult>(`/api/audit/${encodeURIComponent(rollbackId)}/rollback`, {
+      method: "POST",
+    }),
   getLogs: (limit = 200, level = "ALL") =>
     requestJson<{ entries: LogEntry[] }>(
       `/api/logs?limit=${limit}&level=${encodeURIComponent(level)}`,

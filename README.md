@@ -5,19 +5,23 @@ A Rust **Model Context Protocol (MCP)** server over **Streamable HTTP** (`rmcp` 
 ## Capabilities
 
 - **Streamable HTTP MCP endpoint**: `/mcp` (stateless by default for tunnel/cloud resilience) + `/health`
-- **Embedded SolidJS WebUI**: `/ui/` + `/api/*` (SSE live approval notifications, config hot-reload, task killer, audit feed)
+- **Embedded SolidJS WebUI**: `/ui/` + `/api/*` (SSE live approval notifications with Unified Diff preview, one-click Audit rollback, config hot-reload, task killer, audit feed)
 - **Tiered interactive permission approval**:
   - Policy modes: `auto_approve`, `shell_and_overwrite` (default), `all_mutations`, plus global `read_only` switch
   - Shell allow/deny prefix rules & session-scoped rules
   - WebUI actions: **Approve Once**, **Approve for Session / Command Prefix**, or **Deny** with a custom reason sent back to the AI
 - **Workspace-sandboxed file tools**:
-  - `read_file` (line ranges, max byte limit, binary rejection)
+  - `read_file` (UTF-8 text with line ranges & max byte limit, plus multimodal PNG/JPEG/GIF/WebP image reading)
   - `list_dir` (`.gitignore`-aware via `ignore`)
+  - `glob_files` (`.gitignore`-aware glob path matching)
   - `search_files` (regex search across workspace)
-  - `write_file` (overwrite guard, auto-create parents, append mode)
-  - `edit_file` (exact search-and-replace with uniqueness check)
+  - `write_file` (overwrite guard, auto-create parents, append mode, diff preview & rollback snapshot)
+  - `edit_file` (exact search-and-replace with uniqueness check, diff preview & rollback snapshot)
+  - `apply_patch` (atomic single/multi-file unified diff patch with dry-run validation & rollback snapshot)
+  - `delete_file` (file/directory removal with recursive guard & rollback snapshot)
+  - `move_file` (rename/move with overwrite guard & rollback snapshot)
 - **Timeout-safe shell execution**:
-  - `run_command` (bounded synchronous wait, transitions to background task to avoid Cloudflare 100s Error 524)
+  - `run_command` (bounded synchronous wait, tail-retaining ring output buffer, `max_runtime_secs` timeout & completed-task TTL cleanup)
   - `get_command_status`
   - `kill_command` (process-group cleanup)
 
@@ -88,7 +92,7 @@ Expose both MCP and the WebUI over one Cloudflare Tunnel hostname (`mcp.yourdoma
    - **Application 1 (MCP for Gemini)**:
      - Path: `mcp` (matches `/mcp*`)
      - Policy: Allow only your email / IdP account.
-     - **Advanced settings**: Enable **Managed OAuth** (so Gemini receives `401` + OAuth discovery instead of a `302` HTML login redirect).
+     - **Advanced settings**: Enable **Managed OAuth** (so Gemini receives `401` + OAuth discovery instead of a `302` HTML login redirect), and add `https://oauth-redirect.googleusercontent.com/*`, `https://oauth-redirect-sandbox.googleusercontent.com/*`, and `https://oauth-redirect-test.googleusercontent.com/*` to **Allowed redirect URIs** (see [docs/cloudflare-setup.md](docs/cloudflare-setup.md)).
      - Copy its **Audience (AUD) Tag** -> `auth.cf_aud`.
    - **Application 2 (WebUI for browser)**:
      - Paths: `ui` and `api` (matches `/ui*` and `/api*`)

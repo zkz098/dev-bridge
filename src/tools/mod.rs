@@ -1,5 +1,6 @@
 pub mod fs_read;
 pub mod fs_write;
+pub mod patch;
 pub mod shell;
 
 use std::time::Instant;
@@ -16,10 +17,14 @@ use crate::auth::AuthenticatedUser;
 use crate::state::AppState;
 
 use self::fs_read::{
-    ListDirParams, ReadFileParams, SearchFilesParams, list_dir_impl, read_file_impl,
-    search_files_impl,
+    GlobFilesParams, ListDirParams, ReadFileOutput, ReadFileParams, SearchFilesParams,
+    glob_files_impl, list_dir_impl, read_file_impl, search_files_impl,
 };
-use self::fs_write::{EditFileParams, WriteFileParams, edit_file_impl, write_file_impl};
+use self::fs_write::{
+    DeleteFileParams, EditFileParams, MoveFileParams, MutationOutput, WriteFileParams,
+    delete_file_impl, edit_file_impl, move_file_impl, write_file_impl,
+};
+use self::patch::{ApplyPatchParams, apply_patch_impl};
 use self::shell::{
     GetCommandStatusParams, KillCommandParams, RunCommandParams, get_command_status_impl,
     kill_command_impl, run_command_impl,
@@ -42,7 +47,9 @@ impl DevBridgeServer {
         }
     }
 
-    #[tool(description = "Read a UTF-8 text file within the workspace, optionally by line range.")]
+    #[tool(
+        description = "Read a UTF-8 text file (optionally by line range) or a supported image file (PNG/JPEG/GIF/WebP) within the workspace."
+    )]
     async fn read_file(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -53,9 +60,26 @@ impl DevBridgeServer {
         let started = Instant::now();
         let sandbox = self.state.sandbox.read().await.clone();
         let res = read_file_impl(&sandbox, &params).await;
-        self.record_audit(&actor, "read_file", &summary, &res, started)
+        let outcome = match &res {
+            Ok(_) => "ok".to_string(),
+            Err(err) => format!("err: {err}"),
+        };
+        self.record_audit_raw(&actor, "read_file", &summary, outcome, started, None)
             .await;
-        to_tool_result(res)
+        match res {
+            Ok(ReadFileOutput::Text(text)) => {
+                Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+            }
+            Ok(ReadFileOutput::Image {
+                mime_type,
+                data_base64,
+                description,
+            }) => Ok(CallToolResult::success(vec![
+                ContentBlock::text(description),
+                ContentBlock::image(data_base64, mime_type),
+            ])),
+            Err(err) => Ok(CallToolResult::error(vec![ContentBlock::text(err)])),
+        }
     }
 
     #[tool(description = "List directory contents within the workspace, respecting .gitignore.")]
@@ -69,7 +93,25 @@ impl DevBridgeServer {
         let started = Instant::now();
         let sandbox = self.state.sandbox.read().await.clone();
         let res = list_dir_impl(&sandbox, &params).await;
-        self.record_audit(&actor, "list_dir", &summary, &res, started)
+        self.record_audit(&actor, "list_dir", &summary, &res, started, None)
+            .await;
+        to_tool_result(res)
+    }
+
+    #[tool(
+        description = "Find files matching a glob pattern (e.g. `**/*.rs`) within the workspace, respecting .gitignore."
+    )]
+    async fn glob_files(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<GlobFilesParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let actor = extract_actor(&ctx);
+        let summary = params.pattern.clone();
+        let started = Instant::now();
+        let sandbox = self.state.sandbox.read().await.clone();
+        let res = glob_files_impl(&sandbox, &params).await;
+        self.record_audit(&actor, "glob_files", &summary, &res, started, None)
             .await;
         to_tool_result(res)
     }
@@ -85,7 +127,7 @@ impl DevBridgeServer {
         let started = Instant::now();
         let sandbox = self.state.sandbox.read().await.clone();
         let res = search_files_impl(&sandbox, &params).await;
-        self.record_audit(&actor, "search_files", &summary, &res, started)
+        self.record_audit(&actor, "search_files", &summary, &res, started, None)
             .await;
         to_tool_result(res)
     }
@@ -100,10 +142,16 @@ impl DevBridgeServer {
         let summary = params.path.clone();
         let started = Instant::now();
         let sandbox = self.state.sandbox.read().await.clone();
-        let res = write_file_impl(&sandbox, self.state.approval.as_ref(), &actor, &params).await;
-        self.record_audit(&actor, "write_file", &summary, &res, started)
-            .await;
-        to_tool_result(res)
+        let res = write_file_impl(
+            &sandbox,
+            self.state.approval.as_ref(),
+            &self.state.rollback,
+            &actor,
+            &params,
+        )
+        .await;
+        self.finish_mutation(&actor, "write_file", &summary, res, started)
+            .await
     }
 
     #[tool(description = "Edit an existing file inside the workspace via exact text replacement.")]
@@ -116,10 +164,84 @@ impl DevBridgeServer {
         let summary = params.path.clone();
         let started = Instant::now();
         let sandbox = self.state.sandbox.read().await.clone();
-        let res = edit_file_impl(&sandbox, self.state.approval.as_ref(), &actor, &params).await;
-        self.record_audit(&actor, "edit_file", &summary, &res, started)
-            .await;
-        to_tool_result(res)
+        let res = edit_file_impl(
+            &sandbox,
+            self.state.approval.as_ref(),
+            &self.state.rollback,
+            &actor,
+            &params,
+        )
+        .await;
+        self.finish_mutation(&actor, "edit_file", &summary, res, started)
+            .await
+    }
+
+    #[tool(
+        description = "Apply a single-file or multi-file unified diff patch atomically inside the workspace."
+    )]
+    async fn apply_patch(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<ApplyPatchParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let actor = extract_actor(&ctx);
+        let summary = format!("patch ({} bytes)", params.patch.len());
+        let started = Instant::now();
+        let sandbox = self.state.sandbox.read().await.clone();
+        let res = apply_patch_impl(
+            &sandbox,
+            self.state.approval.as_ref(),
+            &self.state.rollback,
+            &actor,
+            &params,
+        )
+        .await;
+        self.finish_mutation(&actor, "apply_patch", &summary, res, started)
+            .await
+    }
+
+    #[tool(description = "Delete a file or directory inside the workspace.")]
+    async fn delete_file(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<DeleteFileParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let actor = extract_actor(&ctx);
+        let summary = params.path.clone();
+        let started = Instant::now();
+        let sandbox = self.state.sandbox.read().await.clone();
+        let res = delete_file_impl(
+            &sandbox,
+            self.state.approval.as_ref(),
+            &self.state.rollback,
+            &actor,
+            &params,
+        )
+        .await;
+        self.finish_mutation(&actor, "delete_file", &summary, res, started)
+            .await
+    }
+
+    #[tool(description = "Move or rename a file or directory inside the workspace.")]
+    async fn move_file(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(params): Parameters<MoveFileParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let actor = extract_actor(&ctx);
+        let summary = format!("{} -> {}", params.from, params.to);
+        let started = Instant::now();
+        let sandbox = self.state.sandbox.read().await.clone();
+        let res = move_file_impl(
+            &sandbox,
+            self.state.approval.as_ref(),
+            &self.state.rollback,
+            &actor,
+            &params,
+        )
+        .await;
+        self.finish_mutation(&actor, "move_file", &summary, res, started)
+            .await
     }
 
     #[tool(
@@ -143,7 +265,7 @@ impl DevBridgeServer {
         )
         .await
         .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
-        self.record_audit(&actor, "run_command", &summary, &res, started)
+        self.record_audit(&actor, "run_command", &summary, &res, started, None)
             .await;
         to_tool_result(res)
     }
@@ -160,7 +282,7 @@ impl DevBridgeServer {
         let res = get_command_status_impl(&self.state.tasks, &params)
             .await
             .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
-        self.record_audit(&actor, "get_command_status", &summary, &res, started)
+        self.record_audit(&actor, "get_command_status", &summary, &res, started, None)
             .await;
         to_tool_result(res)
     }
@@ -182,9 +304,40 @@ impl DevBridgeServer {
         )
         .await
         .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
-        self.record_audit(&actor, "kill_command", &summary, &res, started)
+        self.record_audit(&actor, "kill_command", &summary, &res, started, None)
             .await;
         to_tool_result(res)
+    }
+
+    async fn finish_mutation(
+        &self,
+        actor: &str,
+        tool: &str,
+        summary: &str,
+        res: Result<MutationOutput, String>,
+        started: Instant,
+    ) -> Result<CallToolResult, ErrorData> {
+        match res {
+            Ok(out) => {
+                self.record_audit_raw(
+                    actor,
+                    tool,
+                    summary,
+                    "ok".to_string(),
+                    started,
+                    out.rollback_id,
+                )
+                .await;
+                Ok(CallToolResult::success(vec![ContentBlock::text(
+                    out.message,
+                )]))
+            }
+            Err(err) => {
+                self.record_audit_raw(actor, tool, summary, format!("err: {err}"), started, None)
+                    .await;
+                Ok(CallToolResult::error(vec![ContentBlock::text(err)]))
+            }
+        }
     }
 
     async fn record_audit(
@@ -194,11 +347,25 @@ impl DevBridgeServer {
         summary: &str,
         res: &Result<String, String>,
         started: Instant,
+        rollback_id: Option<String>,
     ) {
         let outcome = match res {
             Ok(_) => "ok".to_string(),
             Err(err) => format!("err: {err}"),
         };
+        self.record_audit_raw(actor, tool, summary, outcome, started, rollback_id)
+            .await;
+    }
+
+    async fn record_audit_raw(
+        &self,
+        actor: &str,
+        tool: &str,
+        summary: &str,
+        outcome: String,
+        started: Instant,
+        rollback_id: Option<String>,
+    ) {
         self.state
             .audit
             .record(AuditEntry {
@@ -208,6 +375,8 @@ impl DevBridgeServer {
                 summary: summary.to_string(),
                 outcome,
                 duration_ms: started.elapsed().as_millis() as u64,
+                rollback_id,
+                rolled_back: false,
             })
             .await;
     }
@@ -219,7 +388,7 @@ impl ServerHandler for DevBridgeServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("dev-bridge", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Remote development MCP server scoped to configured workspace roots. Use read_file, list_dir, search_files, write_file, edit_file, run_command, get_command_status, and kill_command.",
+                "Remote development MCP server scoped to configured workspace roots. Use read_file, list_dir, glob_files, search_files, write_file, edit_file, apply_patch, delete_file, move_file, run_command, get_command_status, and kill_command.",
             )
     }
 }

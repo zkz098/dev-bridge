@@ -86,7 +86,34 @@ export function ApprovalsTab(props: Props) {
                 </div>
 
                 <pre class="box">{item.request.summary}</pre>
-                <pre class="box">{JSON.stringify(item.request.details, null, 2)}</pre>
+                <Show when={typeof item.request.details?.diff === "string"}>
+                  <div class="diff-box">
+                    <For each={String(item.request.details.diff).split("\n")}>
+                      {(line) => {
+                        const cls =
+                          line.startsWith("+++") || line.startsWith("---")
+                            ? "diff-meta"
+                            : line.startsWith("@@")
+                              ? "diff-hunk"
+                              : line.startsWith("+")
+                                ? "diff-add"
+                                : line.startsWith("-")
+                                  ? "diff-del"
+                                  : "diff-ctx";
+                        return <div class={`diff-line ${cls}`}>{line || " "}</div>;
+                      }}
+                    </For>
+                  </div>
+                </Show>
+                <pre class="box">
+                  {JSON.stringify(
+                    Object.fromEntries(
+                      Object.entries(item.request.details).filter(([k]) => k !== "diff"),
+                    ),
+                    null,
+                    2,
+                  )}
+                </pre>
 
                 <div class="grid-2" style="margin-top: 8px;">
                   <Show when={item.request.action === "run_command"}>

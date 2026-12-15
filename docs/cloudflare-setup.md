@@ -43,9 +43,16 @@
    - **Subdomain / Domain**：`mcp.yourdomain.com`
    - **Path**：`mcp`（覆盖 `/mcp` 及子路径）
 3. **Policies**：添加一条 `Allow` 规则，只允许你自己的邮箱（`Emails`）或对应 IdP 身份。
-4. **Advanced settings（关键）**：
-   - 找到 **Managed OAuth**，将其设为 **开启（ON）**。
+4. **Advanced settings / 其他设置 -> OAuth（关键）**：
+   - 找到 **Managed OAuth（托管 OAuth）**，将其设为 **开启（ON）**（开启后即同步启用动态客户端注册 DCR）。
    - *说明*：开启后，未登录的 MCP 客户端（Gemini）会收到标准的 `401 Unauthorized` 与 OAuth 发现信息，而不是被 `302` 重定向到 HTML 登录页。
+   - 在下方的 **Allowed redirect URIs（允许的重定向 URI）** 中点击 **+ 添加 URI**，完整添加以下三条通配规则（Gemini 在 DCR 握手时会一次性提交正式、`sandbox`、`test` 三个域名的回调地址，缺一不可）：
+     ```text
+     https://oauth-redirect.googleusercontent.com/*
+     https://oauth-redirect-sandbox.googleusercontent.com/*
+     https://oauth-redirect-test.googleusercontent.com/*
+     ```
+   - *(若使用 Gemini Enterprise / Vertex AI，可一并添加 `https://vertexaisearch.cloud.google.com/*`)*
 5. 保存后，在应用 **Overview** 页面复制 **Application Audience (AUD) Tag**，备用（对应 `auth.cf_aud`）。
 
 ### 应用 2：给浏览器使用的 WebUI 与管理 API（`/ui` 与 `/api`）
@@ -134,6 +141,7 @@ cargo run --release -- --config dev-bridge.toml
 | 现象 / 状态码 | 可能原因 | 解决方法 |
 | :--- | :--- | :--- |
 | Gemini 提示跳转登录或连接失败（服务端看到 `302`） | `/mcp` 对应的 Access 应用未开启 **Managed OAuth** | 在 `/mcp` Access 应用的 **Advanced settings** 开启 **Managed OAuth** |
+| Gemini 提示「服务器拒绝了 Google 重定向网址」（要求输入 OAuth 客户端 ID / 密钥） | `/mcp` 应用的 Managed OAuth 未完整配置 Allowed redirect URIs（Gemini 在 DCR 时会一次性提交正式、`sandbox`、`test` 三个域名的回调地址） | 在 `/mcp` Access 应用的 **其他设置 -> OAuth -> 允许的重定向 URI** 中完整添加 `https://oauth-redirect.googleusercontent.com/*`、`https://oauth-redirect-sandbox.googleusercontent.com/*`、`https://oauth-redirect-test.googleusercontent.com/*` 并保存 |
 | 返回 `403 Forbidden: Host header not in allowed_hosts` | `allowed_hosts` 中未加入公网域名 | 在 `dev-bridge.toml` 或 WebUI `Config` 中添加 `mcp.yourdomain.com` |
 | 返回 `401 unauthorized: InvalidToken` | `cf_aud` / `ui_cf_aud` 与路径对应的 Access 应用不匹配，或 `cf_team_domain` 填错 | 核对 `/mcp` 应用 AUD 填入 `cf_aud`，`/ui,/api` 应用 AUD 填入 `ui_cf_aud` |
 | 返回 `524 A timeout occurred`（Cloudflare 100 秒超时） | 审批等待超时或同步执行长命令 | 保持 `approval.timeout_secs <= 90`、`shell.max_wait_secs <= 60`，长命令会自动转后台并通过 `get_command_status` 查询 |

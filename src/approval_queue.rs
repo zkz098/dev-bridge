@@ -294,10 +294,17 @@ fn requires_human_approval(mode: ApprovalMode, req: &ApprovalRequest) -> bool {
     match mode {
         ApprovalMode::AutoApprove => false,
         ApprovalMode::ShellAndOverwrite => match req.action {
-            ApprovalAction::RunCommand | ApprovalAction::KillCommand => true,
-            ApprovalAction::WriteFile => req
+            ApprovalAction::RunCommand
+            | ApprovalAction::KillCommand
+            | ApprovalAction::DeleteFile => true,
+            ApprovalAction::WriteFile | ApprovalAction::MoveFile => req
                 .details
                 .get("overwrite")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            ApprovalAction::ApplyPatch => req
+                .details
+                .get("deletes_files")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             ApprovalAction::EditFile => false,

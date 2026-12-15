@@ -9,6 +9,7 @@ use crate::approval_queue::InteractiveApprovalGate;
 use crate::audit::AuditLog;
 use crate::config::{AppConfig, ApprovalConfig, ShellConfig, TunnelConfig, UpdateConfig};
 use crate::logging::LogBuffer;
+use crate::rollback::RollbackStore;
 use crate::sandbox::WorkspaceSandbox;
 use crate::task_manager::TaskManager;
 use crate::tunnel::TunnelManager;
@@ -57,6 +58,7 @@ pub struct AppState {
     pub approval: Arc<dyn ApprovalGate>,
     pub approval_queue: Option<Arc<InteractiveApprovalGate>>,
     pub audit: Arc<AuditLog>,
+    pub rollback: Arc<RollbackStore>,
     pub logs: Arc<LogBuffer>,
     pub tasks: Arc<TaskManager>,
     pub tunnel: Arc<TunnelManager>,
@@ -72,6 +74,7 @@ impl AppState {
     ) -> Result<Self, crate::sandbox::SandboxError> {
         let sandbox = WorkspaceSandbox::new(config.workspaces.clone())?;
         let audit = AuditLog::new(config.audit_capacity);
+        let rollback = RollbackStore::default();
         let tasks = TaskManager::new(config.shell.clone());
         let shared_config = Arc::new(RwLock::new(config));
         let queue = Arc::new(InteractiveApprovalGate::new(Arc::clone(&shared_config)));
@@ -86,6 +89,7 @@ impl AppState {
             approval,
             approval_queue: Some(queue),
             audit: Arc::new(audit),
+            rollback: Arc::new(rollback),
             logs,
             tasks: Arc::new(tasks),
             tunnel,
