@@ -26,6 +26,9 @@ A Rust **Model Context Protocol (MCP)** server over **Streamable HTTP** (`rmcp` 
 ```bash
 pnpm --dir webui install
 pnpm --dir webui build
+# Optional: interactive wizard to generate dev-bridge.toml
+cargo run -- init
+# Or start directly without auth for local testing:
 cargo run -- --no-auth --workspace /path/to/your/project
 ```
 
@@ -43,6 +46,11 @@ pnpm --dir webui dev
 
 - **Built-in Tunnel Supervisor**: Configure `[tunnel]` in `dev-bridge.toml`, pass `--tunnel-token` / `CLOUDFLARE_TUNNEL_TOKEN` + `--tunnel-enable`, or manage the token and start/stop/restart `cloudflared` directly from the WebUI **Tunnel** tab (the token is passed via `TUNNEL_TOKEN` env var and redacted in `/api/config`).
 - **Complete Chinese Setup Guide**: See [docs/cloudflare-setup.md](docs/cloudflare-setup.md) for step-by-step instructions on creating the Cloudflare Tunnel, configuring the Public Hostname Service URL (`HTTP` -> `127.0.0.1:8787`), setting up subpath Access applications (`/mcp` Managed OAuth ON + `/ui`,`/api` Managed OAuth OFF), connecting Gemini Web, and troubleshooting common errors.
+
+## Structured Logging & WebUI Log Viewer
+
+- **Formats & Rolling Files**: Configure `[logging]` in `dev-bridge.toml` (`format = "compact" | "pretty" | "json"`, `file_dir`, `rotation = "daily" | "hourly" | "never"`) or via CLI flags `--log-level`, `--log-format`, `--log-dir` (or `RUST_LOG`).
+- **HTTP Request Tracing & WebUI Viewer**: `tower-http` `TraceLayer` logs HTTP requests, while recent log entries are buffered in memory and viewable at `/api/logs` and the WebUI **Logs** tab.
 
 ## Cloudflare Zero Trust + Gemini Web Setup (Summary)
 

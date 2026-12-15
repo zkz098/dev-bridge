@@ -130,6 +130,13 @@ export interface AuditEntry {
   duration_ms: number;
 }
 
+export interface LogEntry {
+  timestamp: string;
+  level: string;
+  target: string;
+  message: string;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
@@ -181,4 +188,8 @@ export const api = {
   restartTunnel: () =>
     requestJson<TunnelStatusSnapshot>("/api/tunnel/restart", { method: "POST" }),
   getAudit: (limit = 100) => requestJson<{ entries: AuditEntry[] }>(`/api/audit?limit=${limit}`),
+  getLogs: (limit = 200, level = "ALL") =>
+    requestJson<{ entries: LogEntry[] }>(
+      `/api/logs?limit=${limit}&level=${encodeURIComponent(level)}`,
+    ),
 };

@@ -6,24 +6,65 @@ use anyhow::Result;
 use axum::response::Redirect;
 use axum::routing::get;
 use axum::{Json, Router, middleware};
-use clap::Parser;
+use clap::{Parser, Subcommand, ValueEnum};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use dev_bridge::auth::{CfAccessVerifier, cf_access_middleware, host_check_middleware};
-use dev_bridge::config::AppConfig;
+use dev_bridge::config::{AppConfig, LogFormat};
+use dev_bridge::init_wizard::{InitOptions, run_init_wizard};
+use dev_bridge::logging::init_logging;
 use dev_bridge::state::AppState;
 use dev_bridge::tools::DevBridgeServer;
 use dev_bridge::webui::{api, assets};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliLogFormat {
+    Compact,
+    Pretty,
+    Json,
+}
+
+impl From<CliLogFormat> for LogFormat {
+    fn from(value: CliLogFormat) -> Self {
+        match value {
+            CliLogFormat::Compact => Self::Compact,
+            CliLogFormat::Pretty => Self::Pretty,
+            CliLogFormat::Json => Self::Json,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Interactive wizard to generate a dev-bridge.toml configuration file.
+    Init {
+        /// Output path for the generated TOML file.
+        #[arg(short, long, default_value = "dev-bridge.toml")]
+        output: PathBuf,
+
+        /// Overwrite existing config file without prompting.
+        #[arg(short, long)]
+        force: bool,
+
+        /// Generate default configuration without interactive prompts.
+        #[arg(long)]
+        non_interactive: bool,
+    },
+}
 
 /// CLI arguments for `dev-bridge`.
 #[derive(Debug, Parser)]
 #[command(name = "dev-bridge", version, about)]
 struct Cli {
+    /// Optional subcommand (defaults to starting the MCP + WebUI server).
+    #[command(subcommand)]
+    command: Option<Commands>,
+
     /// Optional path to a TOML configuration file.
     #[arg(long, env = "DEV_BRIDGE_CONFIG")]
     config: Option<PathBuf>,
@@ -71,18 +112,44 @@ struct Cli {
     /// Auto-start the built-in Cloudflare Tunnel supervisor on startup.
     #[arg(long, env = "DEV_BRIDGE_TUNNEL_ENABLE")]
     tunnel_enable: bool,
+
+    /// Log level (`error`, `warn`, `info`, `debug`, `trace`).
+    #[arg(long, env = "DEV_BRIDGE_LOG_LEVEL")]
+    log_level: Option<String>,
+
+    /// Log output format (`compact`, `pretty`, `json`).
+    #[arg(long, env = "DEV_BRIDGE_LOG_FORMAT", value_enum)]
+    log_format: Option<CliLogFormat>,
+
+    /// Directory for rolling log files (enables file logging when set).
+    #[arg(long, env = "DEV_BRIDGE_LOG_DIR")]
+    log_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    init_tracing();
     let cli = Cli::parse();
+    if let Some(Commands::Init {
+        output,
+        force,
+        non_interactive,
+    }) = cli.command
+    {
+        run_init_wizard(&InitOptions {
+            output,
+            force,
+            non_interactive,
+        })?;
+        return Ok(());
+    }
+
     let config = load_and_merge_config(&cli)?;
+    let (_log_guard, log_buffer) = init_logging(&config.logging)?;
     config.validate()?;
 
     let mcp_verifier = Arc::new(CfAccessVerifier::from_config(&config.auth)?);
     let ui_verifier = Arc::new(CfAccessVerifier::from_config_for_ui(&config.auth)?);
-    let state = AppState::with_interactive_gate(config.clone(), cli.config.clone())?;
+    let state = AppState::with_interactive_gate(config.clone(), cli.config.clone(), log_buffer)?;
     let ct = CancellationToken::new();
 
     if config.tunnel.enabled
@@ -104,6 +171,7 @@ async fn main() -> Result<()> {
         auth_enabled = config.auth.enabled,
         stateless_mcp = config.stateless_mcp,
         tunnel_enabled = config.tunnel.enabled,
+        log_dir = ?config.logging.file_dir,
         workspaces = ?config.workspaces,
         "dev-bridge listening (MCP at /mcp, WebUI at /ui/)"
     );
@@ -112,16 +180,6 @@ async fn main() -> Result<()> {
         .with_graceful_shutdown(shutdown_signal(ct, state))
         .await?;
     Ok(())
-}
-
-fn init_tracing() {
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "dev_bridge=info,rmcp=info,tower_http=info".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .init();
 }
 
 fn load_and_merge_config(cli: &Cli) -> Result<AppConfig> {
@@ -156,6 +214,15 @@ fn load_and_merge_config(cli: &Cli) -> Result<AppConfig> {
     }
     if cli.tunnel_enable {
         cfg.tunnel.enabled = true;
+    }
+    if let Some(level) = &cli.log_level {
+        cfg.logging.level = level.clone();
+    }
+    if let Some(format) = cli.log_format {
+        cfg.logging.format = format.into();
+    }
+    if let Some(dir) = &cli.log_dir {
+        cfg.logging.file_dir = Some(dir.clone());
     }
     Ok(cfg)
 }
@@ -203,6 +270,7 @@ fn build_router(
             state.config,
             host_check_middleware,
         ))
+        .layer(TraceLayer::new_for_http())
 }
 
 async fn health_handler() -> Json<serde_json::Value> {

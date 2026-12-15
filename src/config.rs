@@ -26,6 +26,8 @@ pub struct AppConfig {
     pub approval: ApprovalConfig,
     /// Shell execution limits and environment filtering settings.
     pub shell: ShellConfig,
+    /// Structured logging, rolling file output, and memory buffer settings.
+    pub logging: LoggingConfig,
     /// Maximum number of entries retained in the in-memory audit log.
     pub audit_capacity: usize,
 }
@@ -106,6 +108,46 @@ pub struct ShellConfig {
     pub scrub_env_prefixes: Vec<String>,
 }
 
+/// Output format for console and file logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormat {
+    #[default]
+    Compact,
+    Pretty,
+    Json,
+}
+
+/// Rolling rotation cadence for log files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LogRotation {
+    #[default]
+    Daily,
+    Hourly,
+    Never,
+}
+
+/// Logging configuration for console, rolling files, and WebUI log buffer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoggingConfig {
+    /// Default log level (`error`, `warn`, `info`, `debug`, `trace`).
+    pub level: String,
+    /// Optional explicit `RUST_LOG`-style filter string overriding `level`.
+    pub filter: Option<String>,
+    /// Output format (`compact`, `pretty`, `json`).
+    pub format: LogFormat,
+    /// Directory for rolling log files (disabled when `None`).
+    pub file_dir: Option<PathBuf>,
+    /// File name prefix for rolling log files.
+    pub file_prefix: String,
+    /// Rolling rotation interval (`daily`, `hourly`, `never`).
+    pub rotation: LogRotation,
+    /// Maximum lines retained in the in-memory buffer for WebUI `/api/logs`.
+    pub max_memory_lines: usize,
+}
+
 /// Errors produced while loading, validating, or saving `AppConfig`.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -155,6 +197,7 @@ impl Default for AppConfig {
             tunnel: TunnelConfig::default(),
             approval: ApprovalConfig::default(),
             shell: ShellConfig::default(),
+            logging: LoggingConfig::default(),
             audit_capacity: 500,
         }
     }
@@ -227,6 +270,20 @@ impl Default for ShellConfig {
                 "ANTHROPIC_API_KEY".to_string(),
                 "GEMINI_API_KEY".to_string(),
             ],
+        }
+    }
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_string(),
+            filter: None,
+            format: LogFormat::Compact,
+            file_dir: None,
+            file_prefix: "dev-bridge.log".to_string(),
+            rotation: LogRotation::Daily,
+            max_memory_lines: 500,
         }
     }
 }

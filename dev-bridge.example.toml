@@ -74,3 +74,17 @@ scrub_env_prefixes = [
   "ANTHROPIC_API_KEY",
   "GEMINI_API_KEY",
 ]
+
+[logging]
+level = "info"
+# Optional explicit filter (overridden by RUST_LOG env var if set):
+# filter = "dev_bridge=debug,rmcp=info,tower_http=info"
+# Options: "compact" | "pretty" | "json"
+format = "compact"
+# Uncomment to enable rolling file logs:
+# file_dir = "./logs"
+file_prefix = "dev-bridge.log"
+# Options: "daily" | "hourly" | "never"
+rotation = "daily"
+max_memory_lines = 500
+

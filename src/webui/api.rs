@@ -37,6 +37,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/tunnel/stop", post(stop_tunnel))
         .route("/tunnel/restart", post(restart_tunnel))
         .route("/audit", get(get_audit))
+        .route("/logs", get(get_logs))
         .route("/events", get(events_sse))
 }
 
@@ -62,6 +63,12 @@ struct ConfigResponse {
 #[derive(Deserialize)]
 struct AuditQuery {
     limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct LogsQuery {
+    limit: Option<usize>,
+    level: Option<String>,
 }
 
 async fn get_status(
@@ -248,6 +255,20 @@ async fn get_audit(
 ) -> impl IntoResponse {
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let entries = state.audit.recent(limit).await;
+    Json(serde_json::json!({ "entries": entries }))
+}
+
+async fn get_logs(
+    State(state): State<AppState>,
+    Query(query): Query<LogsQuery>,
+) -> impl IntoResponse {
+    let limit = query.limit.unwrap_or(200).clamp(1, 1000);
+    let min_level = query
+        .level
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"));
+    let entries = state.logs.recent(limit, min_level);
     Json(serde_json::json!({ "entries": entries }))
 }
 

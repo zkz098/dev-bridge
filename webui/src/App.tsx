@@ -3,6 +3,7 @@ import {
   api,
   type AppConfig,
   type AuditEntry,
+  type LogEntry,
   type PendingApprovalView,
   type SessionRule,
   type StatusResponse,
@@ -12,10 +13,11 @@ import {
 import { ApprovalsTab } from "./components/ApprovalsTab";
 import { AuditTab } from "./components/AuditTab";
 import { ConfigTab } from "./components/ConfigTab";
+import { LogsTab } from "./components/LogsTab";
 import { TasksTab } from "./components/TasksTab";
 import { TunnelTab } from "./components/TunnelTab";
 
-type TabKey = "approvals" | "config" | "tunnel" | "tasks" | "audit";
+type TabKey = "approvals" | "config" | "tunnel" | "tasks" | "audit" | "logs";
 
 export function App() {
   const [tab, setTab] = createSignal<TabKey>("approvals");
@@ -28,6 +30,8 @@ export function App() {
   const [tasks, setTasks] = createSignal<TaskSnapshot[]>([]);
   const [tunnel, setTunnel] = createSignal<TunnelStatusSnapshot | null>(null);
   const [audit, setAudit] = createSignal<AuditEntry[]>([]);
+  const [logs, setLogs] = createSignal<LogEntry[]>([]);
+  const [logLevel, setLogLevel] = createSignal("ALL");
   const [sseConnected, setSseConnected] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
@@ -44,16 +48,22 @@ export function App() {
     setConfigPath(res.config_path);
   };
 
+  const loadLogs = async (lvl = logLevel()) => {
+    const res = await api.getLogs(200, lvl);
+    setLogs(res.entries);
+  };
+
   const loadAll = async () => {
     try {
       setError(null);
-      const [st, cfg, appr, tk, tun, au] = await Promise.all([
+      const [st, cfg, appr, tk, tun, au, lg] = await Promise.all([
         api.getStatus(),
         api.getConfig(),
         api.getApprovals(),
         api.getTasks(),
         api.getTunnel(),
         api.getAudit(100),
+        api.getLogs(200, logLevel()),
       ]);
       setStatus(st);
       setConfig(cfg.config);
@@ -64,6 +74,7 @@ export function App() {
       setTasks(tk.tasks);
       setTunnel(tun);
       setAudit(au.entries);
+      setLogs(lg.entries);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -102,6 +113,8 @@ export function App() {
         void api.getTunnel().then(setTunnel).catch(() => undefined);
       } else if (tab() === "audit") {
         void api.getAudit(100).then((r) => setAudit(r.entries)).catch(() => undefined);
+      } else if (tab() === "logs") {
+        void loadLogs().catch(() => undefined);
       }
     }, 3000);
 
@@ -198,6 +211,15 @@ export function App() {
         >
           Audit ({audit().length})
         </button>
+        <button
+          class={`tab-btn ${tab() === "logs" ? "active" : ""}`}
+          onClick={() => {
+            setTab("logs");
+            void loadLogs();
+          }}
+        >
+          Logs ({logs().length})
+        </button>
       </nav>
 
       <Show when={tab() === "approvals"}>
@@ -232,6 +254,17 @@ export function App() {
         <AuditTab
           entries={audit()}
           onRefresh={() => void api.getAudit(100).then((r) => setAudit(r.entries))}
+        />
+      </Show>
+      <Show when={tab() === "logs"}>
+        <LogsTab
+          entries={logs()}
+          level={logLevel()}
+          onLevelChange={(lvl) => {
+            setLogLevel(lvl);
+            void loadLogs(lvl);
+          }}
+          onRefresh={() => void loadLogs()}
         />
       </Show>
     </div>

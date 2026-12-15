@@ -3,6 +3,8 @@ pub mod approval_queue;
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod init_wizard;
+pub mod logging;
 pub mod sandbox;
 pub mod state;
 pub mod task_manager;
