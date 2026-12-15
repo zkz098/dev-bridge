@@ -139,6 +139,14 @@ struct Cli {
     /// Directory for rolling log files (enables file logging when set).
     #[arg(long, env = "DEV_BRIDGE_LOG_DIR")]
     log_dir: Option<PathBuf>,
+
+    /// Path to persistent `redb` storage file.
+    #[arg(long, env = "DEV_BRIDGE_STORAGE_PATH")]
+    storage_path: Option<PathBuf>,
+
+    /// Disable persistent `redb` storage (in-memory only).
+    #[arg(long, env = "DEV_BRIDGE_NO_PERSIST")]
+    no_persist: bool,
 }
 
 #[tokio::main]
@@ -248,6 +256,12 @@ fn load_and_merge_config(cli: &Cli) -> Result<AppConfig> {
     }
     if let Some(dir) = &cli.log_dir {
         cfg.logging.file_dir = Some(dir.clone());
+    }
+    if let Some(path) = &cli.storage_path {
+        cfg.storage.path = Some(path.clone());
+    }
+    if cli.no_persist {
+        cfg.storage.enabled = false;
     }
     Ok(cfg)
 }

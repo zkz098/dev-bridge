@@ -69,6 +69,7 @@ pub async fn run_command_impl(
         .run_command(
             &params.command,
             &cwd,
+            sandbox.roots(),
             params.wait_secs,
             params.max_output_bytes,
         )

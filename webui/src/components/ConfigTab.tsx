@@ -1,5 +1,5 @@
 import { Show, createEffect, createSignal } from "solid-js";
-import { api, type AppConfig, type ApprovalMode } from "../api";
+import { api, type AppConfig, type ApprovalMode, type ShellIsolationMode } from "../api";
 
 interface Props {
   config: AppConfig | null;
@@ -23,6 +23,10 @@ export function ConfigTab(props: Props) {
   const [timeoutSecs, setTimeoutSecs] = createSignal(60);
   const [shellAllow, setShellAllow] = createSignal("");
   const [shellDeny, setShellDeny] = createSignal("");
+  const [denyGlobs, setDenyGlobs] = createSignal("");
+  const [allowGlobs, setAllowGlobs] = createSignal("");
+  const [isolation, setIsolation] = createSignal<ShellIsolationMode>("none");
+  const [isolationFailClosed, setIsolationFailClosed] = createSignal(true);
   const [defaultWait, setDefaultWait] = createSignal(30);
   const [maxWait, setMaxWait] = createSignal(60);
   const [maxOutput, setMaxOutput] = createSignal(32768);
@@ -43,6 +47,10 @@ export function ConfigTab(props: Props) {
     setTimeoutSecs(cfg.approval.timeout_secs);
     setShellAllow(arrayToLines(cfg.approval.shell_allow_prefixes));
     setShellDeny(arrayToLines(cfg.approval.shell_deny_prefixes));
+    setDenyGlobs(arrayToLines(cfg.sandbox.deny_globs));
+    setAllowGlobs(arrayToLines(cfg.sandbox.allow_globs));
+    setIsolation(cfg.shell.isolation);
+    setIsolationFailClosed(cfg.shell.isolation_fail_closed);
     setDefaultWait(cfg.shell.default_wait_secs);
     setMaxWait(cfg.shell.max_wait_secs);
     setMaxOutput(cfg.shell.default_max_output_bytes);
@@ -57,6 +65,7 @@ export function ConfigTab(props: Props) {
     setSaving(true);
     setBanner(null);
     try {
+      const existing = props.config;
       const resp = await api.updateConfig({
         workspaces: linesToArray(workspaces()),
         allowed_hosts: linesToArray(allowedHosts()),
@@ -66,6 +75,13 @@ export function ConfigTab(props: Props) {
           timeout_secs: Number(timeoutSecs()),
           shell_allow_prefixes: linesToArray(shellAllow()),
           shell_deny_prefixes: linesToArray(shellDeny()),
+          shell_rules: existing?.approval.shell_rules ?? [],
+          allow_shell_metachars_auto_approve:
+            existing?.approval.allow_shell_metachars_auto_approve ?? false,
+        },
+        sandbox: {
+          deny_globs: linesToArray(denyGlobs()),
+          allow_globs: linesToArray(allowGlobs()),
         },
         shell: {
           default_wait_secs: Number(defaultWait()),
@@ -75,6 +91,12 @@ export function ConfigTab(props: Props) {
           max_runtime_secs: Number(maxRuntime()),
           completed_task_ttl_secs: Number(completedTtl()),
           scrub_env_prefixes: linesToArray(scrubPrefixes()),
+          isolation: isolation(),
+          isolation_fail_closed: isolationFailClosed(),
+          sandbox_ro_paths: existing?.shell.sandbox_ro_paths ?? [],
+          sandbox_rw_paths: existing?.shell.sandbox_rw_paths ?? [],
+          bwrap_bin: existing?.shell.bwrap_bin ?? "bwrap",
+          bwrap_unshare_net: existing?.shell.bwrap_unshare_net ?? false,
         },
       });
       setBanner({ kind: "success", text: resp.message });
@@ -245,6 +267,50 @@ export function ConfigTab(props: Props) {
             onInput={(e) => setScrubPrefixes(e.currentTarget.value)}
           />
         </label>
+
+        <div class="grid-2">
+          <label class="field">
+            Shell OS Isolation Backend
+            <select
+              value={isolation()}
+              onChange={(e) => setIsolation(e.currentTarget.value as ShellIsolationMode)}
+            >
+              <option value="none">none (standard sh -c)</option>
+              <option value="landlock">landlock (Linux kernel LSM)</option>
+              <option value="bwrap">bwrap (bubblewrap namespaces)</option>
+            </select>
+          </label>
+          <label class="row" style="align-self: end; margin-bottom: 12px; cursor: pointer;">
+            <input
+              type="checkbox"
+              checked={isolationFailClosed()}
+              onChange={(e) => setIsolationFailClosed(e.currentTarget.checked)}
+            />
+            <span>Fail closed if isolation cannot be enforced</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Sensitive Path Protection (Sandbox Globs)</h3>
+        <div class="grid-2">
+          <label class="field">
+            Deny Globs (one per line)
+            <textarea
+              class="mono"
+              value={denyGlobs()}
+              onInput={(e) => setDenyGlobs(e.currentTarget.value)}
+            />
+          </label>
+          <label class="field">
+            Allow Exemptions (one per line)
+            <textarea
+              class="mono"
+              value={allowGlobs()}
+              onInput={(e) => setAllowGlobs(e.currentTarget.value)}
+            />
+          </label>
+        </div>
 
         <div class="row">
           <button class="btn primary" type="submit" disabled={saving()}>

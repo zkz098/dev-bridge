@@ -7,10 +7,13 @@ use tokio::sync::RwLock;
 use crate::approval::ApprovalGate;
 use crate::approval_queue::InteractiveApprovalGate;
 use crate::audit::AuditLog;
-use crate::config::{AppConfig, ApprovalConfig, ShellConfig, TunnelConfig, UpdateConfig};
+use crate::config::{
+    AppConfig, ApprovalConfig, SandboxConfig, ShellConfig, TunnelConfig, UpdateConfig,
+};
 use crate::logging::LogBuffer;
 use crate::rollback::RollbackStore;
 use crate::sandbox::WorkspaceSandbox;
+use crate::storage::RedbStore;
 use crate::task_manager::TaskManager;
 use crate::tunnel::TunnelManager;
 use crate::updater::UpdateManager;
@@ -33,6 +36,8 @@ pub struct ConfigUpdate {
     pub workspaces: Vec<PathBuf>,
     pub allowed_hosts: Vec<String>,
     pub approval: ApprovalConfig,
+    #[serde(default)]
+    pub sandbox: Option<SandboxConfig>,
     pub shell: ShellConfig,
     #[serde(default)]
     pub tunnel: Option<TunnelConfigUpdate>,
@@ -54,6 +59,7 @@ pub struct ConfigUpdateResponse {
 pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub config_path: Option<PathBuf>,
+    pub storage_path: Option<PathBuf>,
     pub sandbox: Arc<RwLock<WorkspaceSandbox>>,
     pub approval: Arc<dyn ApprovalGate>,
     pub approval_queue: Option<Arc<InteractiveApprovalGate>>,
@@ -71,10 +77,23 @@ impl AppState {
         config: AppConfig,
         config_path: Option<PathBuf>,
         logs: Arc<LogBuffer>,
-    ) -> Result<Self, crate::sandbox::SandboxError> {
-        let sandbox = WorkspaceSandbox::new(config.workspaces.clone())?;
-        let audit = AuditLog::new(config.audit_capacity);
-        let rollback = RollbackStore::default();
+    ) -> anyhow::Result<Self> {
+        let sandbox = WorkspaceSandbox::with_config(config.workspaces.clone(), &config.sandbox)?;
+        let storage_path = if config.storage.enabled {
+            config
+                .storage
+                .path
+                .clone()
+                .or_else(|| config_path.as_ref().map(|p| p.with_extension("redb")))
+        } else {
+            None
+        };
+        let store = match &storage_path {
+            Some(path) => Some(Arc::new(RedbStore::open(path)?)),
+            None => None,
+        };
+        let audit = AuditLog::with_storage(config.audit_capacity, store.clone());
+        let rollback = RollbackStore::with_storage(config.storage.rollback_capacity, store);
         let tasks = TaskManager::new(config.shell.clone());
         let shared_config = Arc::new(RwLock::new(config));
         let queue = Arc::new(InteractiveApprovalGate::new(Arc::clone(&shared_config)));
@@ -85,6 +104,7 @@ impl AppState {
         Ok(Self {
             config: shared_config,
             config_path,
+            storage_path,
             sandbox: Arc::new(RwLock::new(sandbox)),
             approval,
             approval_queue: Some(queue),
@@ -102,15 +122,15 @@ impl AppState {
         &self,
         update: ConfigUpdate,
     ) -> Result<ConfigUpdateResponse, String> {
-        let new_sandbox =
-            WorkspaceSandbox::new(update.workspaces.clone()).map_err(|e| e.to_string())?;
-
         let next_cfg = {
             let current = self.config.read().await;
             let mut candidate = current.clone();
             candidate.workspaces = update.workspaces;
             candidate.allowed_hosts = update.allowed_hosts;
             candidate.approval = update.approval;
+            if let Some(sandbox_cfg) = update.sandbox {
+                candidate.sandbox = sandbox_cfg;
+            }
             candidate.shell = update.shell;
             if let Some(tunnel_upd) = update.tunnel {
                 candidate.tunnel = merge_tunnel_config(&current.tunnel, tunnel_upd);
@@ -121,6 +141,10 @@ impl AppState {
             candidate.validate().map_err(|e| e.to_string())?;
             candidate
         };
+
+        let new_sandbox =
+            WorkspaceSandbox::with_config(next_cfg.workspaces.clone(), &next_cfg.sandbox)
+                .map_err(|e| e.to_string())?;
 
         *self.sandbox.write().await = new_sandbox;
         self.tasks.update_config(next_cfg.shell.clone()).await;

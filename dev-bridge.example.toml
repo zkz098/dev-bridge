@@ -56,6 +56,29 @@ shell_deny_prefixes = [
   "shutdown",
   "reboot",
 ]
+allow_shell_metachars_auto_approve = false
+
+# Optional structured AST command rules:
+# [[approval.shell_rules]]
+# effect = "allow"
+# program = "cargo"
+# args_regex = "^(check|test)(\\s|$)"
+
+[sandbox]
+deny_globs = [
+  "**/.env",
+  "**/.env.*",
+  "**/*.pem",
+  "**/*.key",
+  "**/*id_rsa*",
+  "**/*id_ed25519*",
+  "**/.git/config",
+  "**/.git/credentials",
+]
+allow_globs = [
+  "**/.env.example",
+  "**/.env.template",
+]
 
 [shell]
 default_wait_secs = 30
@@ -76,6 +99,13 @@ scrub_env_prefixes = [
   "ANTHROPIC_API_KEY",
   "GEMINI_API_KEY",
 ]
+# OS-level shell isolation: "none" | "landlock" | "bwrap"
+isolation = "none"
+isolation_fail_closed = true
+sandbox_ro_paths = []
+sandbox_rw_paths = []
+bwrap_bin = "bwrap"
+bwrap_unshare_net = false
 
 [logging]
 level = "info"
@@ -100,5 +130,11 @@ allowed_url_prefixes = [
 # Optional persistent anti-rollback epoch file
 # epoch_file = "./epoch.json"
 max_archive_bytes = 268435456
+
+[storage]
+enabled = true
+# Defaults to `<config>.redb` when `--config` is set; uncomment to specify explicitly:
+# path = "./dev-bridge.redb"
+rollback_capacity = 100
 
 

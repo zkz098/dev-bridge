@@ -24,14 +24,28 @@ pub struct AppConfig {
     pub tunnel: TunnelConfig,
     /// Interactive permission approval policy settings.
     pub approval: ApprovalConfig,
+    /// Workspace sandbox path protection rules.
+    pub sandbox: SandboxConfig,
     /// Shell execution limits and environment filtering settings.
     pub shell: ShellConfig,
     /// Structured logging, rolling file output, and memory buffer settings.
     pub logging: LoggingConfig,
     /// Self-update settings powered by `sigilup`.
     pub update: UpdateConfig,
-    /// Maximum number of entries retained in the in-memory audit log.
+    /// Persistent embedded storage settings powered by `redb`.
+    pub storage: StorageConfig,
+    /// Maximum number of entries retained in the audit log.
     pub audit_capacity: usize,
+}
+
+/// Workspace sandbox path protection settings (`deny_globs` / `allow_globs`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxConfig {
+    /// Glob patterns for sensitive paths blocked from read, write, list, and search tools.
+    pub deny_globs: Vec<String>,
+    /// Glob patterns explicitly exempted from `deny_globs` (e.g. `.env.example`).
+    pub allow_globs: Vec<String>,
 }
 
 /// Cloudflare Zero Trust Access authentication configuration.
@@ -78,6 +92,24 @@ pub enum ApprovalMode {
     AllMutations,
 }
 
+/// Effect of a structured shell command rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellRuleEffect {
+    Allow,
+    Deny,
+    Ask,
+}
+
+/// Structured command-level rule matching program name and optional argument regex.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShellRule {
+    pub effect: ShellRuleEffect,
+    pub program: String,
+    #[serde(default)]
+    pub args_regex: Option<String>,
+}
+
 /// Approval policy and shell command allow/deny prefix rules.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -92,6 +124,20 @@ pub struct ApprovalConfig {
     pub shell_allow_prefixes: Vec<String>,
     /// Command prefixes/substrings always denied immediately.
     pub shell_deny_prefixes: Vec<String>,
+    /// Structured per-command rules evaluated against parsed AST commands.
+    pub shell_rules: Vec<ShellRule>,
+    /// Allow auto-approving commands containing shell redirections, command substitutions, or subshells.
+    pub allow_shell_metachars_auto_approve: bool,
+}
+
+/// OS-level isolation backend for shell subprocesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellIsolationMode {
+    #[default]
+    None,
+    Landlock,
+    Bwrap,
 }
 
 /// Shell command execution policy and resource bounds.
@@ -112,6 +158,18 @@ pub struct ShellConfig {
     pub completed_task_ttl_secs: u64,
     /// Environment variable prefixes/names stripped from child shell processes.
     pub scrub_env_prefixes: Vec<String>,
+    /// OS-level subprocess isolation backend (`none`, `landlock`, `bwrap`).
+    pub isolation: ShellIsolationMode,
+    /// Fail command execution if the configured isolation backend cannot be enforced.
+    pub isolation_fail_closed: bool,
+    /// Additional read-only host paths exposed inside Landlock or bwrap sandboxes.
+    pub sandbox_ro_paths: Vec<PathBuf>,
+    /// Additional read-write host paths exposed inside Landlock or bwrap sandboxes.
+    pub sandbox_rw_paths: Vec<PathBuf>,
+    /// Path or binary name for `bubblewrap` (`bwrap`).
+    pub bwrap_bin: String,
+    /// Disable network access inside `bwrap` (`--unshare-net`).
+    pub bwrap_unshare_net: bool,
 }
 
 /// Output format for console and file logs.
@@ -170,6 +228,18 @@ pub struct UpdateConfig {
     pub max_archive_bytes: u64,
 }
 
+/// Persistent embedded storage configuration (`redb`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StorageConfig {
+    /// Enable persistent storage when a storage path or `--config` path is available.
+    pub enabled: bool,
+    /// Explicit path to the `.redb` database file (defaults to `<config>.redb` when `--config` is set).
+    pub path: Option<PathBuf>,
+    /// Maximum number of rollback snapshots retained in storage.
+    pub rollback_capacity: usize,
+}
+
 /// Errors produced while loading, validating, or saving `AppConfig`.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -201,6 +271,8 @@ pub enum ConfigError {
     MissingTeamDomain,
     #[error("auth is enabled, but `cf_aud` is missing")]
     MissingAudience,
+    #[error("invalid configured pattern: {0}")]
+    InvalidPattern(String),
 }
 
 impl Default for AppConfig {
@@ -218,10 +290,33 @@ impl Default for AppConfig {
             auth: AuthConfig::default(),
             tunnel: TunnelConfig::default(),
             approval: ApprovalConfig::default(),
+            sandbox: SandboxConfig::default(),
             shell: ShellConfig::default(),
             logging: LoggingConfig::default(),
             update: UpdateConfig::default(),
+            storage: StorageConfig::default(),
             audit_capacity: 500,
+        }
+    }
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            deny_globs: vec![
+                "**/.env".to_string(),
+                "**/.env.*".to_string(),
+                "**/*.pem".to_string(),
+                "**/*.key".to_string(),
+                "**/*id_rsa*".to_string(),
+                "**/*id_ed25519*".to_string(),
+                "**/.git/config".to_string(),
+                "**/.git/credentials".to_string(),
+            ],
+            allow_globs: vec![
+                "**/.env.example".to_string(),
+                "**/.env.template".to_string(),
+            ],
         }
     }
 }
@@ -269,6 +364,8 @@ impl Default for ApprovalConfig {
                 "shutdown".to_string(),
                 "reboot".to_string(),
             ],
+            shell_rules: Vec::new(),
+            allow_shell_metachars_auto_approve: false,
         }
     }
 }
@@ -295,6 +392,12 @@ impl Default for ShellConfig {
                 "ANTHROPIC_API_KEY".to_string(),
                 "GEMINI_API_KEY".to_string(),
             ],
+            isolation: ShellIsolationMode::None,
+            isolation_fail_closed: true,
+            sandbox_ro_paths: Vec::new(),
+            sandbox_rw_paths: Vec::new(),
+            bwrap_bin: "bwrap".to_string(),
+            bwrap_unshare_net: false,
         }
     }
 }
@@ -325,6 +428,16 @@ impl Default for UpdateConfig {
             pins_file: None,
             epoch_file: None,
             max_archive_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            path: None,
+            rollback_capacity: 100,
         }
     }
 }
@@ -391,6 +504,26 @@ impl AppConfig {
                 .is_some_and(|s| !s.trim().is_empty());
             if !has_aud {
                 return Err(ConfigError::MissingAudience);
+            }
+        }
+        for pattern in self
+            .sandbox
+            .deny_globs
+            .iter()
+            .chain(self.sandbox.allow_globs.iter())
+        {
+            globset::Glob::new(pattern).map_err(|e| {
+                ConfigError::InvalidPattern(format!("sandbox glob `{pattern}`: {e}"))
+            })?;
+        }
+        for rule in &self.approval.shell_rules {
+            if let Some(re) = rule.args_regex.as_deref() {
+                regex::Regex::new(re).map_err(|e| {
+                    ConfigError::InvalidPattern(format!(
+                        "shell_rule `{}` args_regex `{re}`: {e}",
+                        rule.program
+                    ))
+                })?;
             }
         }
         Ok(())

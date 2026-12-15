@@ -1,17 +1,16 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, RwLock};
 use uuid::Uuid;
 
 use crate::config::ShellConfig;
+use crate::isolation::configure_isolated_shell_command;
 
 /// Execution lifecycle state of a shell command task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -46,6 +45,8 @@ pub enum TaskError {
     NotFound(String),
     #[error("failed to spawn command: {0}")]
     Spawn(#[from] std::io::Error),
+    #[error("shell isolation error: {0}")]
+    Isolation(String),
 }
 
 struct TaskRecord {
@@ -163,6 +164,7 @@ impl TaskManager {
         &self,
         command: &str,
         cwd: &Path,
+        workspace_roots: &[PathBuf],
         wait_secs: Option<u64>,
         max_output_bytes: Option<usize>,
     ) -> Result<TaskSnapshot, TaskError> {
@@ -178,7 +180,8 @@ impl TaskManager {
             .unwrap_or(cfg.default_max_output_bytes)
             .clamp(1024, 512 * 1024);
 
-        let mut cmd = build_shell_command(command, cwd, &cfg.scrub_env_prefixes);
+        let mut cmd = configure_isolated_shell_command(command, cwd, workspace_roots, &cfg)
+            .map_err(TaskError::Isolation)?;
         let mut child = cmd.spawn()?;
         let pid = child.id();
         let stdout_pipe = child.stdout.take();
@@ -269,40 +272,6 @@ impl TaskManager {
             .cloned()
             .ok_or_else(|| TaskError::NotFound(task_id.to_string()))
     }
-}
-
-fn build_shell_command(command: &str, cwd: &Path, scrub_prefixes: &[String]) -> Command {
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    for (key, _) in std::env::vars() {
-        if scrub_prefixes
-            .iter()
-            .any(|prefix| key.starts_with(prefix.as_str()))
-        {
-            cmd.env_remove(&key);
-        }
-    }
-
-    #[cfg(unix)]
-    {
-        // Put child in its own process group so `kill_task` can clean up descendants safely.
-        configure_process_group(&mut cmd);
-    }
-
-    cmd
-}
-
-#[cfg(unix)]
-fn configure_process_group(cmd: &mut Command) {
-    // `Command::process_group` on tokio::process::Command is safe without unsafe blocks.
-    cmd.process_group(0);
 }
 
 fn spawn_task_monitors(
@@ -411,19 +380,19 @@ async fn terminate_process_group(pid: u32) {
     #[cfg(unix)]
     {
         let pgid_target = format!("-{pid}");
-        let _ = Command::new("kill")
+        let _ = tokio::process::Command::new("kill")
             .args(["-TERM", &pgid_target])
             .status()
             .await;
         tokio::time::sleep(Duration::from_millis(150)).await;
-        let _ = Command::new("kill")
+        let _ = tokio::process::Command::new("kill")
             .args(["-KILL", &pgid_target])
             .status()
             .await;
     }
     #[cfg(not(unix))]
     {
-        let _ = Command::new("taskkill")
+        let _ = tokio::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .status()
             .await;
@@ -507,7 +476,13 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let mgr = TaskManager::new(ShellConfig::default());
         let snap = mgr
-            .run_command("printf 'hello-dev-bridge'", dir.path(), Some(5), None)
+            .run_command(
+                "printf 'hello-dev-bridge'",
+                dir.path(),
+                &[dir.path().to_path_buf()],
+                Some(5),
+                None,
+            )
             .await
             .expect("run command");
         assert_eq!(snap.status, TaskStatus::Completed);
@@ -520,7 +495,13 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let mgr = TaskManager::new(ShellConfig::default());
         let snap = mgr
-            .run_command("sleep 10", dir.path(), Some(1), None)
+            .run_command(
+                "sleep 10",
+                dir.path(),
+                &[dir.path().to_path_buf()],
+                Some(1),
+                None,
+            )
             .await
             .expect("spawn slow command");
         assert_eq!(snap.status, TaskStatus::Running);
@@ -538,7 +519,13 @@ mod tests {
         };
         let mgr = TaskManager::new(cfg);
         let snap = mgr
-            .run_command("sleep 10", dir.path(), Some(5), None)
+            .run_command(
+                "sleep 10",
+                dir.path(),
+                &[dir.path().to_path_buf()],
+                Some(5),
+                None,
+            )
             .await
             .expect("run timed out command");
         assert_eq!(snap.status, TaskStatus::TimedOut);
@@ -554,7 +541,13 @@ mod tests {
         };
         let mgr = TaskManager::new(cfg);
         let snap = mgr
-            .run_command("printf 'done'", dir.path(), Some(5), None)
+            .run_command(
+                "printf 'done'",
+                dir.path(),
+                &[dir.path().to_path_buf()],
+                Some(5),
+                None,
+            )
             .await
             .expect("run command");
         assert_eq!(snap.status, TaskStatus::Completed);

@@ -1,11 +1,16 @@
 use std::path::{Component, Path, PathBuf};
 
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use thiserror::Error;
+
+use crate::config::SandboxConfig;
 
 /// Enforces that all file and shell operations stay inside configured workspace roots.
 #[derive(Debug, Clone)]
 pub struct WorkspaceSandbox {
     roots: Vec<PathBuf>,
+    deny_set: GlobSet,
+    allow_set: GlobSet,
 }
 
 /// Errors returned when validating or resolving paths against the sandbox.
@@ -19,6 +24,12 @@ pub enum SandboxError {
         #[source]
         source: std::io::Error,
     },
+    #[error("invalid sandbox glob `{pattern}`: {source}")]
+    InvalidGlob {
+        pattern: String,
+        #[source]
+        source: globset::Error,
+    },
     #[error("empty path is not allowed")]
     EmptyPath,
     #[error("path `{0}` contains parent traversal `..` outside existing segments")]
@@ -31,11 +42,24 @@ pub enum SandboxError {
     },
     #[error("path `{0}` is outside all configured workspace roots")]
     OutsideWorkspace(String),
+    #[error("path `{0}` is protected by sandbox deny_globs")]
+    SensitivePathDenied(String),
 }
 
 impl WorkspaceSandbox {
     /// Create a new sandbox by canonicalizing every configured workspace root.
     pub fn new(roots: Vec<PathBuf>) -> Result<Self, SandboxError> {
+        Self::with_config(
+            roots,
+            &SandboxConfig {
+                deny_globs: Vec::new(),
+                allow_globs: Vec::new(),
+            },
+        )
+    }
+
+    /// Create a new sandbox with workspace roots and `deny_globs`/`allow_globs` rules.
+    pub fn with_config(roots: Vec<PathBuf>, cfg: &SandboxConfig) -> Result<Self, SandboxError> {
         if roots.is_empty() {
             return Err(SandboxError::EmptyRoots);
         }
@@ -48,7 +72,13 @@ impl WorkspaceSandbox {
                 })?;
             canonical.push(resolved);
         }
-        Ok(Self { roots: canonical })
+        let deny_set = build_glob_set(&cfg.deny_globs)?;
+        let allow_set = build_glob_set(&cfg.allow_globs)?;
+        Ok(Self {
+            roots: canonical,
+            deny_set,
+            allow_set,
+        })
     }
 
     /// Return the canonicalized workspace roots.
@@ -64,22 +94,75 @@ impl WorkspaceSandbox {
     /// Resolve an existing path (file or directory), rejecting symlink/traversal escapes.
     pub fn resolve_existing(&self, raw: &str) -> Result<PathBuf, SandboxError> {
         let candidate = self.to_candidate(raw)?;
+        self.ensure_candidate_not_denied(&candidate)?;
         let canonical =
             std::fs::canonicalize(&candidate).map_err(|source| SandboxError::ResolveFailed {
                 path: candidate.display().to_string(),
                 source,
             })?;
         self.ensure_within_roots(&canonical)?;
+        self.ensure_not_denied(&canonical)?;
         Ok(canonical)
     }
 
     /// Resolve a target path for write/create operations (file may not exist yet).
     pub fn resolve_for_write(&self, raw: &str) -> Result<PathBuf, SandboxError> {
         let candidate = self.to_candidate(raw)?;
-        if candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() {
-            return self.resolve_existing_for_write(&candidate);
+        self.ensure_candidate_not_denied(&candidate)?;
+        let resolved = if candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() {
+            self.resolve_existing_for_write(&candidate)?
+        } else {
+            self.resolve_nonexistent_for_write(&candidate)?
+        };
+        self.ensure_not_denied(&resolved)?;
+        Ok(resolved)
+    }
+
+    /// Return `true` when `path` matches `deny_globs` and is not exempted by `allow_globs`.
+    pub fn is_denied(&self, path: &Path) -> bool {
+        if self.deny_set.is_empty() {
+            return false;
         }
-        self.resolve_nonexistent_for_write(&candidate)
+        let candidates = self.match_candidates(path);
+        let denied = candidates.iter().any(|c| self.deny_set.is_match(c));
+        if !denied {
+            return false;
+        }
+        let allowed = candidates.iter().any(|c| self.allow_set.is_match(c));
+        !allowed
+    }
+
+    fn ensure_candidate_not_denied(&self, candidate: &Path) -> Result<(), SandboxError> {
+        let normalized = lexical_normalize(candidate);
+        if self.is_denied(&normalized) {
+            return Err(SandboxError::SensitivePathDenied(
+                normalized.display().to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_not_denied(&self, path: &Path) -> Result<(), SandboxError> {
+        if self.is_denied(path) {
+            return Err(SandboxError::SensitivePathDenied(
+                path.display().to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn match_candidates(&self, path: &Path) -> Vec<String> {
+        let mut out = Vec::with_capacity(2);
+        for root in &self.roots {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let norm = rel.to_string_lossy().replace('\\', "/");
+                if !norm.is_empty() {
+                    out.push(norm);
+                }
+            }
+        }
+        out.push(path.to_string_lossy().replace('\\', "/"));
+        out
     }
 
     fn to_candidate(&self, raw: &str) -> Result<PathBuf, SandboxError> {
@@ -165,6 +248,39 @@ impl WorkspaceSandbox {
     }
 }
 
+fn build_glob_set(patterns: &[String]) -> Result<GlobSet, SandboxError> {
+    let mut builder = GlobSetBuilder::new();
+    for raw in patterns {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let glob = Glob::new(trimmed).map_err(|source| SandboxError::InvalidGlob {
+            pattern: trimmed.to_string(),
+            source,
+        })?;
+        builder.add(glob);
+    }
+    builder.build().map_err(|source| SandboxError::InvalidGlob {
+        pattern: "<globset>".to_string(),
+        source,
+    })
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +333,46 @@ mod tests {
             .expect("resolve new nested file");
         assert!(resolved.starts_with(std::fs::canonicalize(root.path()).expect("canon")));
         assert!(resolved.ends_with("nested/dir/new_file.rs"));
+    }
+
+    #[test]
+    fn blocks_sensitive_files_and_symlinks_while_honoring_allow_globs() {
+        let root = TempDir::new().expect("tempdir");
+        std::fs::create_dir_all(root.path().join("sub")).expect("mkdir sub");
+        std::fs::create_dir_all(root.path().join(".git")).expect("mkdir .git");
+        std::fs::create_dir_all(root.path().join("certs")).expect("mkdir certs");
+        std::fs::write(root.path().join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(root.path().join("sub/.env.local"), "SECRET=2").expect("write .env.local");
+        std::fs::write(root.path().join(".env.example"), "SECRET=example").expect("write example");
+        std::fs::write(root.path().join("certs/server.key"), "KEY").expect("write key");
+        std::fs::write(root.path().join(".git/config"), "[core]").expect("write git config");
+        symlink(root.path().join(".env"), root.path().join("safe.txt")).expect("symlink");
+
+        let sandbox = WorkspaceSandbox::with_config(
+            vec![root.path().to_path_buf()],
+            &SandboxConfig::default(),
+        )
+        .expect("sandbox");
+
+        for blocked in [
+            ".env",
+            "sub/.env.local",
+            "certs/server.key",
+            ".git/config",
+            "safe.txt",
+        ] {
+            assert!(
+                matches!(
+                    sandbox.resolve_existing(blocked),
+                    Err(SandboxError::SensitivePathDenied(_))
+                ),
+                "expected `{blocked}` to be blocked"
+            );
+        }
+        assert!(matches!(
+            sandbox.resolve_for_write("sub/.env.prod"),
+            Err(SandboxError::SensitivePathDenied(_))
+        ));
+        assert!(sandbox.resolve_existing(".env.example").is_ok());
     }
 }

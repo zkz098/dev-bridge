@@ -219,13 +219,19 @@ pub async fn list_dir_impl(
     };
     let max_depth = params.max_depth.unwrap_or(2).clamp(1, 5);
     let include_hidden = params.include_hidden.unwrap_or(false);
+    let sandbox = sandbox.clone();
 
-    tokio::task::spawn_blocking(move || list_dir_sync(&target, max_depth, include_hidden))
+    tokio::task::spawn_blocking(move || list_dir_sync(&sandbox, &target, max_depth, include_hidden))
         .await
         .map_err(|e| format!("list_dir task failed: {e}"))?
 }
 
-fn list_dir_sync(root: &Path, max_depth: usize, include_hidden: bool) -> Result<String, String> {
+fn list_dir_sync(
+    sandbox: &WorkspaceSandbox,
+    root: &Path,
+    max_depth: usize,
+    include_hidden: bool,
+) -> Result<String, String> {
     if !root.is_dir() {
         return Err(format!("`{}` is not a directory", root.display()));
     }
@@ -242,7 +248,7 @@ fn list_dir_sync(root: &Path, max_depth: usize, include_hidden: bool) -> Result<
             continue;
         };
         let path = entry.path();
-        if path == root {
+        if path == root || sandbox.is_denied(path) {
             continue;
         }
         let rel = path.strip_prefix(root).unwrap_or(path);
@@ -272,15 +278,17 @@ pub async fn glob_files_impl(
     };
     let include_hidden = params.include_hidden.unwrap_or(false);
     let max_results = params.max_results.unwrap_or(200).clamp(1, 1000);
+    let sandbox = sandbox.clone();
 
     tokio::task::spawn_blocking(move || {
-        glob_files_sync(&target, &matcher, include_hidden, max_results)
+        glob_files_sync(&sandbox, &target, &matcher, include_hidden, max_results)
     })
     .await
     .map_err(|e| format!("glob_files task failed: {e}"))?
 }
 
 fn glob_files_sync(
+    sandbox: &WorkspaceSandbox,
     root: &Path,
     matcher: &globset::GlobMatcher,
     include_hidden: bool,
@@ -301,7 +309,7 @@ fn glob_files_sync(
             continue;
         };
         let path = entry.path();
-        if path == root {
+        if path == root || sandbox.is_denied(path) {
             continue;
         }
         let rel = path.strip_prefix(root).unwrap_or(path);
@@ -336,13 +344,19 @@ pub async fn search_files_impl(
         _ => sandbox.primary_root().to_path_buf(),
     };
     let max_results = params.max_results.unwrap_or(100).clamp(1, 500);
+    let sandbox = sandbox.clone();
 
-    tokio::task::spawn_blocking(move || search_files_sync(&target, &regex, max_results))
+    tokio::task::spawn_blocking(move || search_files_sync(&sandbox, &target, &regex, max_results))
         .await
         .map_err(|e| format!("search task failed: {e}"))?
 }
 
-fn search_files_sync(root: &Path, regex: &Regex, max_results: usize) -> Result<String, String> {
+fn search_files_sync(
+    sandbox: &WorkspaceSandbox,
+    root: &Path,
+    regex: &Regex,
+    max_results: usize,
+) -> Result<String, String> {
     let mut matches = Vec::new();
     let walker = WalkBuilder::new(root)
         .hidden(false)
@@ -355,6 +369,9 @@ fn search_files_sync(root: &Path, regex: &Regex, max_results: usize) -> Result<S
             continue;
         };
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        if sandbox.is_denied(entry.path()) {
             continue;
         }
         collect_file_matches(root, entry.path(), regex, max_results, &mut matches);
@@ -511,5 +528,73 @@ mod tests {
         .await
         .expect("search");
         assert!(found.contains("src/lib.rs:1: pub fn ping() {}"));
+    }
+
+    #[tokio::test]
+    async fn sensitive_files_are_skipped_by_list_glob_search_and_read() {
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join(".env"), "API_KEY=secret123\n").expect("write env");
+        std::fs::write(dir.path().join(".env.example"), "API_KEY=example\n")
+            .expect("write example");
+        std::fs::write(dir.path().join("ok.txt"), "API_KEY=public\n").expect("write ok");
+        let sandbox = WorkspaceSandbox::with_config(
+            vec![dir.path().to_path_buf()],
+            &crate::config::SandboxConfig::default(),
+        )
+        .expect("sandbox");
+
+        let listing = list_dir_impl(
+            &sandbox,
+            &ListDirParams {
+                path: None,
+                max_depth: None,
+                include_hidden: Some(true),
+            },
+        )
+        .await
+        .expect("list");
+        assert!(!listing.lines().any(|line| line == ".env"));
+        assert!(listing.contains(".env.example"));
+        assert!(listing.contains("ok.txt"));
+
+        let globbed = glob_files_impl(
+            &sandbox,
+            &GlobFilesParams {
+                pattern: "**/.env*".into(),
+                path: None,
+                include_hidden: Some(true),
+                max_results: None,
+            },
+        )
+        .await
+        .expect("glob");
+        assert_eq!(globbed.trim(), ".env.example");
+
+        let found = search_files_impl(
+            &sandbox,
+            &SearchFilesParams {
+                pattern: "API_KEY".into(),
+                path: None,
+                max_results: None,
+            },
+        )
+        .await
+        .expect("search");
+        assert!(!found.contains("secret123"));
+        assert!(found.contains("ok.txt"));
+
+        assert!(
+            read_file_impl(
+                &sandbox,
+                &ReadFileParams {
+                    path: ".env".into(),
+                    start_line: None,
+                    end_line: None,
+                    max_bytes: None,
+                },
+            )
+            .await
+            .is_err()
+        );
     }
 }

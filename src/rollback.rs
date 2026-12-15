@@ -2,13 +2,16 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tokio::sync::RwLock;
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::sandbox::WorkspaceSandbox;
+use crate::storage::{RedbStore, StoredBackupEntry, StoredRollbackSnapshot};
 
 const DEFAULT_SNAPSHOT_CAPACITY: usize = 100;
 const MAX_BACKUP_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -42,11 +45,12 @@ pub struct RollbackResult {
     pub removed: Vec<String>,
 }
 
-/// Bounded in-memory store of recent file-mutation snapshots.
+/// Bounded store of recent file-mutation snapshots (backed by `redb` or in-memory).
 #[derive(Debug)]
 pub struct RollbackStore {
     capacity: usize,
     inner: RwLock<StoreInner>,
+    store: Option<Arc<RedbStore>>,
 }
 
 #[derive(Debug, Default)]
@@ -62,11 +66,17 @@ impl Default for RollbackStore {
 }
 
 impl RollbackStore {
-    /// Create a rollback store retaining at most `capacity` recent snapshots.
+    /// Create an in-memory rollback store retaining at most `capacity` recent snapshots.
     pub fn new(capacity: usize) -> Self {
+        Self::with_storage(capacity, None)
+    }
+
+    /// Create a rollback store optionally backed by persistent `RedbStore`.
+    pub fn with_storage(capacity: usize, store: Option<Arc<RedbStore>>) -> Self {
         Self {
             capacity: capacity.max(1),
             inner: RwLock::new(StoreInner::default()),
+            store,
         }
     }
 
@@ -102,6 +112,23 @@ impl RollbackStore {
             entries,
         };
 
+        if let Some(store) = &self.store {
+            let store = Arc::clone(store);
+            let stored = to_stored(&snap);
+            let cap = self.capacity;
+            match tokio::task::spawn_blocking(move || store.insert_rollback(&stored, cap)).await {
+                Ok(Ok(())) => return Some(id),
+                Ok(Err(err)) => {
+                    warn!(error = %err, "failed to persist rollback snapshot");
+                    return None;
+                }
+                Err(err) => {
+                    warn!(error = %err, "rollback persistence task panicked");
+                    return None;
+                }
+            }
+        }
+
         let mut guard = self.inner.write().await;
         while guard.order.len() >= self.capacity {
             if let Some(oldest) = guard.order.pop_front() {
@@ -119,17 +146,10 @@ impl RollbackStore {
         id: &str,
         sandbox: &WorkspaceSandbox,
     ) -> Result<RollbackResult, String> {
-        let snapshot = {
-            let guard = self.inner.read().await;
-            let snap = guard
-                .snapshots
-                .get(id)
-                .ok_or_else(|| format!("rollback snapshot `{id}` not found or expired"))?;
-            if snap.rolled_back {
-                return Err(format!("snapshot `{id}` has already been rolled back"));
-            }
-            snap.clone()
-        };
+        let snapshot = self.load_snapshot(id).await?;
+        if snapshot.rolled_back {
+            return Err(format!("snapshot `{id}` has already been rolled back"));
+        }
 
         let mut restored = Vec::new();
         let mut removed = Vec::new();
@@ -168,9 +188,7 @@ impl RollbackStore {
             }
         }
 
-        if let Some(snap) = self.inner.write().await.snapshots.get_mut(id) {
-            snap.rolled_back = true;
-        }
+        self.mark_done(id).await?;
 
         Ok(RollbackResult {
             id: id.to_string(),
@@ -178,6 +196,80 @@ impl RollbackStore {
             restored,
             removed,
         })
+    }
+
+    async fn load_snapshot(&self, id: &str) -> Result<RollbackSnapshot, String> {
+        if let Some(store) = &self.store {
+            let store = Arc::clone(store);
+            let target_id = id.to_string();
+            let loaded = tokio::task::spawn_blocking(move || store.load_rollback(&target_id))
+                .await
+                .map_err(|e| format!("rollback load task failed: {e}"))?
+                .map_err(|e| format!("failed to load rollback snapshot: {e}"))?;
+            return loaded
+                .map(from_stored)
+                .ok_or_else(|| format!("rollback snapshot `{id}` not found or expired"));
+        }
+
+        let guard = self.inner.read().await;
+        guard
+            .snapshots
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("rollback snapshot `{id}` not found or expired"))
+    }
+
+    async fn mark_done(&self, id: &str) -> Result<(), String> {
+        if let Some(store) = &self.store {
+            let store = Arc::clone(store);
+            let target_id = id.to_string();
+            tokio::task::spawn_blocking(move || store.mark_rollback_done(&target_id))
+                .await
+                .map_err(|e| format!("rollback update task failed: {e}"))?
+                .map_err(|e| format!("failed to mark rollback done: {e}"))?;
+            return Ok(());
+        }
+
+        if let Some(snap) = self.inner.write().await.snapshots.get_mut(id) {
+            snap.rolled_back = true;
+        }
+        Ok(())
+    }
+}
+
+fn to_stored(snap: &RollbackSnapshot) -> StoredRollbackSnapshot {
+    StoredRollbackSnapshot {
+        id: snap.id.clone(),
+        created_at: snap.created_at,
+        tool: snap.tool.clone(),
+        summary: snap.summary.clone(),
+        rolled_back: snap.rolled_back,
+        entries: snap
+            .entries
+            .iter()
+            .map(|e| StoredBackupEntry {
+                path: e.path.clone(),
+                previous: e.previous.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn from_stored(snap: StoredRollbackSnapshot) -> RollbackSnapshot {
+    RollbackSnapshot {
+        id: snap.id,
+        created_at: snap.created_at,
+        tool: snap.tool,
+        summary: snap.summary,
+        rolled_back: snap.rolled_back,
+        entries: snap
+            .entries
+            .into_iter()
+            .map(|e| FileBackup {
+                path: e.path,
+                previous: e.previous,
+            })
+            .collect(),
     }
 }
 
@@ -244,5 +336,33 @@ mod tests {
 
         // Second rollback of same snapshot is rejected.
         assert!(store.rollback(&id, &sandbox).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn persistent_rollback_survives_restart() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("rollback.redb");
+        let sandbox = WorkspaceSandbox::new(vec![dir.path().to_path_buf()]).expect("sandbox");
+        let target = dir.path().join("data.txt");
+        std::fs::write(&target, b"v1").expect("seed");
+
+        let snap_id = {
+            let db = Arc::new(RedbStore::open(&db_path).expect("open"));
+            let store = RollbackStore::with_storage(10, Some(db));
+            let backup = capture_file_backup(&target).await.expect("backup");
+            let id = store
+                .record("edit_file", "data.txt", vec![backup])
+                .await
+                .expect("record");
+            std::fs::write(&target, b"v2").expect("mutate");
+            id
+        };
+
+        let db = Arc::new(RedbStore::open(&db_path).expect("reopen"));
+        let store = RollbackStore::with_storage(10, Some(db));
+        let res = store.rollback(&snap_id, &sandbox).await.expect("rollback");
+        assert_eq!(res.restored.len(), 1);
+        assert_eq!(std::fs::read(&target).expect("read"), b"v1");
+        assert!(store.rollback(&snap_id, &sandbox).await.is_err());
     }
 }

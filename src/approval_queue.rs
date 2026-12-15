@@ -11,6 +11,10 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::approval::{ApprovalAction, ApprovalDecision, ApprovalGate, ApprovalRequest};
+use crate::command_policy::{
+    CommandPolicyOutcome, analyze_shell_command, evaluate_shell_policy,
+    matches_session_command_prefix,
+};
 use crate::config::{AppConfig, ApprovalConfig, ApprovalMode};
 
 /// Session-scoped approval rule added when a reviewer clicks "Approve for Session".
@@ -201,18 +205,19 @@ impl InteractiveApprovalGate {
         }
 
         if req.action == ApprovalAction::RunCommand {
-            let cmd = req.summary.trim();
-            if matches_any_prefix_or_phrase(cmd, &cfg.shell_deny_prefixes) {
-                return Some(ApprovalDecision::Denied(
-                    "command blocked by shell_deny_prefixes policy".to_string(),
-                ));
-            }
-            if matches_any_prefix(cmd, &cfg.shell_allow_prefixes) {
-                return Some(ApprovalDecision::Approved);
+            match evaluate_shell_policy(req.summary.trim(), cfg) {
+                CommandPolicyOutcome::Deny(reason) => {
+                    return Some(ApprovalDecision::Denied(reason));
+                }
+                CommandPolicyOutcome::Allow => return Some(ApprovalDecision::Approved),
+                CommandPolicyOutcome::Ask => {}
             }
         }
 
-        if self.matches_session_rule(req).await {
+        if self
+            .matches_session_rule(req, cfg.allow_shell_metachars_auto_approve)
+            .await
+        {
             return Some(ApprovalDecision::Approved);
         }
 
@@ -223,13 +228,13 @@ impl InteractiveApprovalGate {
         None
     }
 
-    async fn matches_session_rule(&self, req: &ApprovalRequest) -> bool {
+    async fn matches_session_rule(&self, req: &ApprovalRequest, allow_metachars: bool) -> bool {
         let rules = self.session_rules.read().await;
         rules.iter().any(|rule| match rule {
             SessionRule::Action(action) => *action == req.action,
             SessionRule::CommandPrefix(prefix) => {
                 req.action == ApprovalAction::RunCommand
-                    && command_matches_prefix(req.summary.trim(), prefix)
+                    && matches_session_command_prefix(req.summary.trim(), prefix, allow_metachars)
             }
         })
     }
@@ -237,7 +242,7 @@ impl InteractiveApprovalGate {
 
 #[async_trait]
 impl ApprovalGate for InteractiveApprovalGate {
-    async fn check(&self, req: ApprovalRequest) -> ApprovalDecision {
+    async fn check(&self, mut req: ApprovalRequest) -> ApprovalDecision {
         let approval_cfg = self.config.read().await.approval.clone();
         if let Some(decision) = self.evaluate_fast_path(&approval_cfg, &req).await {
             info!(
@@ -248,6 +253,10 @@ impl ApprovalGate for InteractiveApprovalGate {
                 "policy fast-path decision"
             );
             return decision;
+        }
+
+        if req.action == ApprovalAction::RunCommand {
+            enrich_run_command_details(&mut req);
         }
 
         let timeout_secs = approval_cfg.timeout_secs.clamp(5, 90);
@@ -313,27 +322,21 @@ fn requires_human_approval(mode: ApprovalMode, req: &ApprovalRequest) -> bool {
     }
 }
 
-fn matches_any_prefix_or_phrase(cmd: &str, patterns: &[String]) -> bool {
-    patterns.iter().any(|pat| {
-        let p = pat.trim();
-        !p.is_empty() && (command_matches_prefix(cmd, p) || cmd.contains(p))
-    })
-}
-
-fn matches_any_prefix(cmd: &str, prefixes: &[String]) -> bool {
-    prefixes.iter().any(|prefix| {
-        let p = prefix.trim();
-        !p.is_empty() && command_matches_prefix(cmd, p)
-    })
-}
-
-fn command_matches_prefix(cmd: &str, prefix: &str) -> bool {
-    if !cmd.starts_with(prefix) {
-        return false;
-    }
-    match cmd.as_bytes().get(prefix.len()) {
-        None => true,
-        Some(b) => b.is_ascii_whitespace(),
+fn enrich_run_command_details(req: &mut ApprovalRequest) {
+    let analysis = analyze_shell_command(req.summary.trim());
+    if let Some(obj) = req.details.as_object_mut() {
+        obj.insert(
+            "parsed_commands".to_string(),
+            serde_json::to_value(&analysis.commands).unwrap_or(serde_json::Value::Null),
+        );
+        obj.insert(
+            "has_risky_construct".to_string(),
+            serde_json::Value::Bool(analysis.has_risky_construct),
+        );
+        obj.insert(
+            "parse_error".to_string(),
+            serde_json::Value::Bool(analysis.parse_error),
+        );
     }
 }
 
@@ -450,6 +453,11 @@ mod tests {
             gate.check(cmd_req("cargo test --lib")).await,
             ApprovalDecision::Approved
         );
+        // Chained commands cannot bypass the session rule.
+        assert!(matches!(
+            gate.check(cmd_req("cargo test && rm -rf /")).await,
+            ApprovalDecision::Denied(_)
+        ));
     }
 
     #[tokio::test]

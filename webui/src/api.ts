@@ -1,4 +1,6 @@
 export type ApprovalMode = "auto_approve" | "shell_and_overwrite" | "all_mutations";
+export type ShellRuleEffect = "allow" | "deny" | "ask";
+export type ShellIsolationMode = "none" | "landlock" | "bwrap";
 export type ApprovalAction =
   | "write_file"
   | "edit_file"
@@ -27,6 +29,24 @@ export interface StatusResponse {
   read_only: boolean;
   tunnel_state: TunnelStateKind;
   config_path: string | null;
+  storage_path: string | null;
+}
+
+export interface ShellRule {
+  effect: ShellRuleEffect;
+  program: string;
+  args_regex: string | null;
+}
+
+export interface SandboxConfig {
+  deny_globs: string[];
+  allow_globs: string[];
+}
+
+export interface StorageConfig {
+  enabled: boolean;
+  path: string | null;
+  rollback_capacity: number;
 }
 
 export interface ApprovalConfig {
@@ -35,6 +55,8 @@ export interface ApprovalConfig {
   timeout_secs: number;
   shell_allow_prefixes: string[];
   shell_deny_prefixes: string[];
+  shell_rules: ShellRule[];
+  allow_shell_metachars_auto_approve: boolean;
 }
 
 export interface ShellConfig {
@@ -45,6 +67,12 @@ export interface ShellConfig {
   max_runtime_secs: number;
   completed_task_ttl_secs: number;
   scrub_env_prefixes: string[];
+  isolation: ShellIsolationMode;
+  isolation_fail_closed: boolean;
+  sandbox_ro_paths: string[];
+  sandbox_rw_paths: string[];
+  bwrap_bin: string;
+  bwrap_unshare_net: boolean;
 }
 
 export interface TunnelConfig {
@@ -102,8 +130,10 @@ export interface AppConfig {
   stateless_mcp: boolean;
   tunnel: TunnelConfig;
   approval: ApprovalConfig;
+  sandbox: SandboxConfig;
   shell: ShellConfig;
   update: UpdateConfig;
+  storage: StorageConfig;
   audit_capacity: number;
 }
 
@@ -117,6 +147,7 @@ export interface ConfigUpdate {
   workspaces: string[];
   allowed_hosts: string[];
   approval: ApprovalConfig;
+  sandbox?: SandboxConfig;
   shell: ShellConfig;
   tunnel?: TunnelConfigUpdate;
   update?: UpdateConfig;
@@ -238,7 +269,16 @@ export const api = {
     requestJson<TunnelStatusSnapshot>("/api/tunnel/stop", { method: "POST" }),
   restartTunnel: () =>
     requestJson<TunnelStatusSnapshot>("/api/tunnel/restart", { method: "POST" }),
-  getAudit: (limit = 100) => requestJson<{ entries: AuditEntry[] }>(`/api/audit?limit=${limit}`),
+  getAudit: (
+    limit = 100,
+    filters?: { tool?: string; actor?: string; outcome?: string },
+  ) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (filters?.tool) params.set("tool", filters.tool);
+    if (filters?.actor) params.set("actor", filters.actor);
+    if (filters?.outcome) params.set("outcome", filters.outcome);
+    return requestJson<{ entries: AuditEntry[] }>(`/api/audit?${params.toString()}`);
+  },
   rollbackAudit: (rollbackId: string) =>
     requestJson<RollbackResult>(`/api/audit/${encodeURIComponent(rollbackId)}/rollback`, {
       method: "POST",

@@ -12,6 +12,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::approval_queue::{ApprovalResolution, InteractiveApprovalGate};
+use crate::audit::AuditFilter;
 use crate::auth::AuthenticatedUser;
 use crate::config::AppConfig;
 use crate::state::{AppState, ConfigUpdate};
@@ -55,6 +56,7 @@ struct StatusResponse {
     read_only: bool,
     tunnel_state: TunnelStateKind,
     config_path: Option<String>,
+    storage_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -67,6 +69,9 @@ struct ConfigResponse {
 #[derive(Deserialize)]
 struct AuditQuery {
     limit: Option<usize>,
+    tool: Option<String>,
+    actor: Option<String>,
+    outcome: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +107,7 @@ async fn get_status(
         read_only: cfg.approval.read_only,
         tunnel_state,
         config_path: state.config_path.as_ref().map(|p| p.display().to_string()),
+        storage_path: state.storage_path.as_ref().map(|p| p.display().to_string()),
     })
 }
 
@@ -292,7 +298,15 @@ async fn get_audit(
     Query(query): Query<AuditQuery>,
 ) -> impl IntoResponse {
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
-    let entries = state.audit.recent(limit).await;
+    let entries = state
+        .audit
+        .query(AuditFilter {
+            limit,
+            tool: query.tool,
+            actor: query.actor,
+            outcome: query.outcome,
+        })
+        .await;
     Json(serde_json::json!({ "entries": entries }))
 }
 
