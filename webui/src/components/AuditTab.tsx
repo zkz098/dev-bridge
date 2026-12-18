@@ -53,6 +53,17 @@ export function AuditTab(props: Props) {
     }
   };
 
+  const exportAudit = () => {
+    const payload = JSON.stringify(filtered(), null, 2);
+    const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `dev-bridge-audit-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div class="space-y-5 animate-view-enter">
       <section class="v-card p-4 sm:p-5 space-y-4">
@@ -70,12 +81,31 @@ export function AuditTab(props: Props) {
               <span class="i-ri-search-line text-xs text-[var(--v-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
-                class="v-input pl-8 h-8 text-xs"
+                class="v-input pl-8 pr-7 h-8 text-xs"
                 value={filter()}
                 onInput={(e) => setFilter(e.currentTarget.value)}
                 placeholder={t("audit.filterPlaceholder")}
               />
+              <Show when={filter().length > 0}>
+                <button
+                  type="button"
+                  aria-label={t("common.clear")}
+                  onClick={() => setFilter("")}
+                  class="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--v-text-muted)] hover:text-[var(--v-text)] bg-transparent border-0 cursor-pointer p-0 flex items-center"
+                >
+                  <span class="i-ri-close-circle-line text-sm" />
+                </button>
+              </Show>
             </div>
+            <button
+              type="button"
+              class="v-btn"
+              disabled={filtered().length === 0}
+              onClick={exportAudit}
+            >
+              <span class="i-ri-download-2-line text-xs" />
+              <span>{t("common.export")}</span>
+            </button>
             <button type="button" class="v-btn" onClick={props.onRefresh}>
               <span class="i-ri-refresh-line text-xs" />
               <span>{t("common.refresh")}</span>

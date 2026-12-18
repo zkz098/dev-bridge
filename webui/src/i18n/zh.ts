@@ -4,6 +4,11 @@ export const zh: Record<MessageKey, string> = {
   // Common
   "common.refresh": "刷新",
   "common.close": "关闭",
+  "common.copy": "复制",
+  "common.copied": "已复制",
+  "common.clear": "清除",
+  "common.export": "导出",
+  "common.reset": "重置",
   "common.authCfAccess": "CF Access",
   "common.authLocal": "本地",
 
@@ -34,6 +39,10 @@ export const zh: Record<MessageKey, string> = {
   "header.toggleLangAria": "切换语言",
   "header.switchLangTitle": "Switch to English",
   "header.langButtonLabel": "EN",
+  "header.notifyAria": "切换审批桌面通知",
+  "header.notifyEnableTitle": "开启待审批浏览器桌面通知",
+  "header.notifyEnabledTitle": "桌面通知已开启（点击静音）",
+  "header.notifyDeniedTitle": "浏览器已禁止通知权限",
 
   // Approvals Tab
   "approvals.kpiPending": "待审批请求",
@@ -62,6 +71,8 @@ export const zh: Record<MessageKey, string> = {
   "approvals.clearAll": "全部清空",
   "approvals.noSessionRules": "当前无生效的临时会话规则。",
   "approvals.removeRuleAria": "移除会话规则",
+  "approvals.shortcutsHint": "首条快捷键：A 单次放行 · S 本会话放行 · D 拒绝",
+  "approvals.notifyTitle": "dev-bridge：需要审批",
 
   // Config Tab
   "config.sectionRuntime": "运行与安全配置",
@@ -97,6 +108,8 @@ export const zh: Record<MessageKey, string> = {
   "config.allowGlobs": "允许豁免模式（每行一个）",
   "config.applying": "正在应用...",
   "config.applyHotReload": "应用并热重载",
+  "config.unsavedChanges": "有未保存修改",
+  "config.resetChanges": "撤销修改",
 
   // Tunnel Tab
   "tunnel.title": "托管 Cloudflare 隧道",

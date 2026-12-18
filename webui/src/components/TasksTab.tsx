@@ -9,7 +9,20 @@ interface Props {
 
 export function TasksTab(props: Props) {
   const [busyId, setBusyId] = createSignal<string | null>(null);
+  const [copiedKey, setCopiedKey] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        if (copiedKey() === key) setCopiedKey(null);
+      }, 1500);
+    } catch {
+      // Clipboard API may be unavailable on non-HTTPS origins.
+    }
+  };
 
   const kill = async (id: string) => {
     setBusyId(id);
@@ -117,14 +130,54 @@ export function TasksTab(props: Props) {
                     </Show>
                   </div>
 
-                  <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] px-3 py-2 text-xs font-mono text-[var(--v-text)] overflow-x-auto whitespace-pre-wrap break-words">
-                    $ {task.command}
-                  </pre>
+                  <div class="relative group">
+                    <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] pl-3 pr-20 py-2 text-xs font-mono text-[var(--v-text)] overflow-x-auto whitespace-pre-wrap break-words">
+                      $ {task.command}
+                    </pre>
+                    <button
+                      type="button"
+                      class="v-btn h-6 px-2 text-[11px] absolute right-1.5 top-1.5"
+                      onClick={() => void copyText(`${task.task_id}:cmd`, task.command)}
+                    >
+                      <span
+                        class={
+                          copiedKey() === `${task.task_id}:cmd`
+                            ? "i-ri-check-line text-xs text-emerald-500"
+                            : "i-ri-file-copy-line text-xs"
+                        }
+                      />
+                      <span>
+                        {copiedKey() === `${task.task_id}:cmd`
+                          ? t("common.copied")
+                          : t("common.copy")}
+                      </span>
+                    </button>
+                  </div>
 
                   <Show when={task.stdout}>
                     <div class="space-y-1">
-                      <div class="text-[11px] font-medium uppercase tracking-wider text-[var(--v-text-muted)]">
-                        stdout
+                      <div class="flex items-center justify-between">
+                        <div class="text-[11px] font-medium uppercase tracking-wider text-[var(--v-text-muted)]">
+                          stdout
+                        </div>
+                        <button
+                          type="button"
+                          class="v-btn h-6 px-2 text-[11px]"
+                          onClick={() => void copyText(`${task.task_id}:stdout`, task.stdout)}
+                        >
+                          <span
+                            class={
+                              copiedKey() === `${task.task_id}:stdout`
+                                ? "i-ri-check-line text-xs text-emerald-500"
+                                : "i-ri-file-copy-line text-xs"
+                            }
+                          />
+                          <span>
+                            {copiedKey() === `${task.task_id}:stdout`
+                              ? t("common.copied")
+                              : t("common.copy")}
+                          </span>
+                        </button>
                       </div>
                       <pre class="rounded-lg border border-[var(--v-border)] bg-[var(--v-subtle)] px-3 py-2 text-xs font-mono text-[var(--v-text-secondary)] overflow-x-auto max-h-60 whitespace-pre-wrap break-words">
                         {task.stdout}
@@ -134,8 +187,28 @@ export function TasksTab(props: Props) {
 
                   <Show when={task.stderr}>
                     <div class="space-y-1">
-                      <div class="text-[11px] font-medium uppercase tracking-wider text-rose-600 dark:text-rose-400">
-                        stderr
+                      <div class="flex items-center justify-between">
+                        <div class="text-[11px] font-medium uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                          stderr
+                        </div>
+                        <button
+                          type="button"
+                          class="v-btn h-6 px-2 text-[11px]"
+                          onClick={() => void copyText(`${task.task_id}:stderr`, task.stderr)}
+                        >
+                          <span
+                            class={
+                              copiedKey() === `${task.task_id}:stderr`
+                                ? "i-ri-check-line text-xs text-emerald-500"
+                                : "i-ri-file-copy-line text-xs"
+                            }
+                          />
+                          <span>
+                            {copiedKey() === `${task.task_id}:stderr`
+                              ? t("common.copied")
+                              : t("common.copy")}
+                          </span>
+                        </button>
                       </div>
                       <pre class="rounded-lg border border-rose-500/25 bg-rose-500/8 px-3 py-2 text-xs font-mono text-rose-700 dark:text-rose-300 overflow-x-auto max-h-60 whitespace-pre-wrap break-words">
                         {task.stderr}

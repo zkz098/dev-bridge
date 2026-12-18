@@ -208,8 +208,8 @@ async fn read_task_output_resource(
         .get_status(task_id)
         .await
         .map_err(|e| ErrorData::resource_not_found(e.to_string(), None))?;
-    let text = serde_json::to_string(&snap)
-        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+    let text =
+        serde_json::to_string(&snap).map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
     Ok(ReadResourceResult::new(vec![
         ResourceContents::text(text, uri).with_mime_type("application/json"),
     ])

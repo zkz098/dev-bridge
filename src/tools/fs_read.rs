@@ -161,9 +161,7 @@ fn read_file_sync(
         if end_line.is_some_and(|end| line_no > end) {
             break;
         }
-        let line = line_buf
-            .strip_suffix('\n')
-            .unwrap_or(&line_buf);
+        let line = line_buf.strip_suffix('\n').unwrap_or(&line_buf);
         let line = line.strip_suffix('\r').unwrap_or(line);
 
         formatted.clear();
@@ -344,50 +342,15 @@ fn glob_files_sync(
 
     walker.run(|| {
         Box::new(|result| {
-            if found_count.load(Ordering::Relaxed) >= max_results {
-                truncated.store(true, Ordering::Relaxed);
-                return WalkState::Quit;
-            }
-            let Ok(entry) = result else {
-                return WalkState::Continue;
-            };
-            let path = entry.path();
-            if path == root {
-                return WalkState::Continue;
-            }
-            let rel = path.strip_prefix(root).unwrap_or(path);
-
-            #[cfg(unix)]
-            let is_match = matcher.is_match(rel);
-            #[cfg(not(unix))]
-            let normalized_tmp = rel.to_string_lossy().replace('\\', "/");
-            #[cfg(not(unix))]
-            let is_match = matcher.is_match(&normalized_tmp);
-
-            if is_match {
-                let prev = found_count.fetch_add(1, Ordering::Relaxed);
-                if prev >= max_results {
-                    truncated.store(true, Ordering::Relaxed);
-                    return WalkState::Quit;
-                }
-                #[cfg(unix)]
-                let normalized = rel.to_string_lossy();
-                #[cfg(not(unix))]
-                let normalized = normalized_tmp;
-                let suffix = if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                    "/"
-                } else {
-                    ""
-                };
-                if let Ok(mut guard) = matches.lock() {
-                    guard.push(format!("{normalized}{suffix}"));
-                }
-                if prev + 1 >= max_results {
-                    truncated.store(true, Ordering::Relaxed);
-                    return WalkState::Quit;
-                }
-            }
-            WalkState::Continue
+            visit_glob_entry(
+                result,
+                root,
+                matcher,
+                max_results,
+                &found_count,
+                &truncated,
+                &matches,
+            )
         })
     });
 
@@ -405,6 +368,65 @@ fn glob_files_sync(
             collected.push(format!("... [truncated at {max_results} entries]"));
         }
         Ok(collected.join("\n"))
+    }
+}
+
+fn visit_glob_entry(
+    result: Result<ignore::DirEntry, ignore::Error>,
+    root: &Path,
+    matcher: &globset::GlobMatcher,
+    max_results: usize,
+    found_count: &AtomicUsize,
+    truncated: &AtomicBool,
+    matches: &Mutex<Vec<String>>,
+) -> WalkState {
+    if found_count.load(Ordering::Relaxed) >= max_results {
+        truncated.store(true, Ordering::Relaxed);
+        return WalkState::Quit;
+    }
+    let Ok(entry) = result else {
+        return WalkState::Continue;
+    };
+    let path = entry.path();
+    if path == root {
+        return WalkState::Continue;
+    }
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let Some(normalized) = match_relative_glob(rel, matcher) else {
+        return WalkState::Continue;
+    };
+
+    let prev = found_count.fetch_add(1, Ordering::Relaxed);
+    if prev >= max_results {
+        truncated.store(true, Ordering::Relaxed);
+        return WalkState::Quit;
+    }
+    let suffix = if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+        "/"
+    } else {
+        ""
+    };
+    if let Ok(mut guard) = matches.lock() {
+        guard.push(format!("{normalized}{suffix}"));
+    }
+    if prev + 1 >= max_results {
+        truncated.store(true, Ordering::Relaxed);
+        return WalkState::Quit;
+    }
+    WalkState::Continue
+}
+
+fn match_relative_glob(rel: &Path, matcher: &globset::GlobMatcher) -> Option<String> {
+    #[cfg(unix)]
+    {
+        matcher
+            .is_match(rel)
+            .then(|| rel.to_string_lossy().into_owned())
+    }
+    #[cfg(not(unix))]
+    {
+        let normalized = rel.to_string_lossy().replace('\\', "/");
+        matcher.is_match(&normalized).then_some(normalized)
     }
 }
 

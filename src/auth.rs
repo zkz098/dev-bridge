@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::warn;
 
 use crate::config::{AppConfig, AuthConfig};
@@ -82,6 +82,7 @@ pub struct CfAccessVerifier {
     ttl: Duration,
     client: reqwest::Client,
     cache: Arc<RwLock<CachedJwks>>,
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 impl CfAccessVerifier {
@@ -127,6 +128,7 @@ impl CfAccessVerifier {
                 keys: HashMap::new(),
                 fetched_at: None,
             })),
+            refresh_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -150,7 +152,14 @@ impl CfAccessVerifier {
             return verify_token_with_key(token, &key, &self.issuer, &self.aud);
         }
 
-        self.refresh_jwks().await?;
+        // Singleflight JWKS refresh: serialize concurrent cache misses and re-check cache first.
+        {
+            let _refresh_guard = self.refresh_lock.lock().await;
+            if let Some(key) = self.cached_key(&kid).await {
+                return verify_token_with_key(token, &key, &self.issuer, &self.aud);
+            }
+            self.refresh_jwks().await?;
+        }
         let key = self
             .cached_key(&kid)
             .await
@@ -275,24 +284,29 @@ pub async fn host_check_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    let allowed = config.read().await.allowed_hosts.clone();
-    if allowed.is_empty() {
-        return next.run(req).await;
-    }
-
-    let Some(raw_host) = req
-        .headers()
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return (StatusCode::FORBIDDEN, "missing Host header").into_response();
+    let check_result = {
+        let cfg = config.read().await;
+        if cfg.allowed_hosts.is_empty() {
+            Ok(())
+        } else {
+            match req
+                .headers()
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+            {
+                None => Err((StatusCode::FORBIDDEN, "missing Host header")),
+                Some(raw_host) if host_matches_allowlist(raw_host, &cfg.allowed_hosts) => Ok(()),
+                Some(raw_host) => {
+                    warn!(host = %raw_host, "rejected request with disallowed Host header");
+                    Err((StatusCode::FORBIDDEN, "Host header not in allowed_hosts"))
+                }
+            }
+        }
     };
 
-    if host_matches_allowlist(raw_host, &allowed) {
-        next.run(req).await
-    } else {
-        warn!(host = %raw_host, "rejected request with disallowed Host header");
-        (StatusCode::FORBIDDEN, "Host header not in allowed_hosts").into_response()
+    match check_result {
+        Ok(()) => next.run(req).await,
+        Err(resp) => resp.into_response(),
     }
 }
 

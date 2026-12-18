@@ -286,7 +286,12 @@ impl WorkspaceSandbox {
     }
 
     fn ensure_within_roots(&self, canonical: &Path) -> Result<(), SandboxError> {
-        if self.inner.roots.iter().any(|root| canonical.starts_with(root)) {
+        if self
+            .inner
+            .roots
+            .iter()
+            .any(|root| canonical.starts_with(root))
+        {
             Ok(())
         } else {
             Err(SandboxError::OutsideWorkspace(

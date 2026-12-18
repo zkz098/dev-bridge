@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   api,
   type AppConfig,
@@ -24,8 +24,44 @@ export function ApprovalsTab(props: Props) {
   const [busyId, setBusyId] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
 
-  const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-  onCleanup(() => window.clearInterval(timer));
+  createEffect(() => {
+    if (props.pending.length === 0) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    onCleanup(() => window.clearInterval(timer));
+  });
+
+  createEffect(() => {
+    if (props.pending.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const top = props.pending[0];
+      if (!top || busyId() === top.id) return;
+      const key = e.key.toLowerCase();
+      if (key === "a") {
+        e.preventDefault();
+        void resolve(top, "approve_once");
+      } else if (key === "s") {
+        e.preventDefault();
+        void resolve(top, "approve_session");
+      } else if (key === "d") {
+        e.preventDefault();
+        void resolve(top, "deny");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  });
 
   const remainingSecs = (expiresAt: string) => {
     const diff = Math.floor((Date.parse(expiresAt) - nowMs()) / 1000);
@@ -163,10 +199,18 @@ export function ApprovalsTab(props: Props) {
               {props.pending.length}
             </span>
           </div>
-          <button type="button" class="v-btn" onClick={props.onRefresh}>
-            <span class="i-ri-refresh-line text-xs" />
-            <span>{t("common.refresh")}</span>
-          </button>
+          <div class="flex items-center gap-2">
+            <Show when={props.pending.length > 0}>
+              <span class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-[var(--v-subtle)] text-[var(--v-text-muted)] border border-[var(--v-border)]">
+                <span class="i-ri-keyboard-line text-xs" />
+                <span>{t("approvals.shortcutsHint")}</span>
+              </span>
+            </Show>
+            <button type="button" class="v-btn" onClick={props.onRefresh}>
+              <span class="i-ri-refresh-line text-xs" />
+              <span>{t("common.refresh")}</span>
+            </button>
+          </div>
         </div>
 
         <Show

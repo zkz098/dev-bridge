@@ -6,7 +6,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::approval::{ApprovalAction, ApprovalDecision, ApprovalGate, ApprovalRequest};
 use crate::diff::{MAX_APPROVAL_DIFF_BYTES, unified_diff};
-use crate::rollback::{RollbackStore, capture_file_backup};
+use crate::rollback::{RollbackStore, backup_from_bytes, capture_file_backup};
 use crate::sandbox::WorkspaceSandbox;
 
 /// Result returned by mutating file tools, pairing a message with an optional rollback ID.
@@ -87,37 +87,48 @@ pub async fn write_file_impl(
         ));
     }
 
-    let existing_text = read_optional_utf8(&resolved).await;
-    let next_text = if append {
-        let mut combined = existing_text.clone().unwrap_or_default();
-        combined.push_str(&params.content);
-        combined
-    } else {
-        params.content.clone()
-    };
-    let diff = unified_diff(
-        &params.path,
-        existing_text.as_deref().unwrap_or(""),
-        &next_text,
-        MAX_APPROVAL_DIFF_BYTES,
-    );
+    let backup = capture_file_backup(&resolved).await.ok();
+    let needs_diff = approval
+        .requires_diff_preview(&ApprovalAction::WriteFile, overwrite, false)
+        .await;
+    let mut details = serde_json::json!({
+        "path": resolved.display().to_string(),
+        "bytes": params.content.len(),
+        "overwrite": overwrite,
+        "append": append,
+    });
+    if needs_diff {
+        let existing_text = backup
+            .as_ref()
+            .and_then(|b| b.previous.as_deref())
+            .filter(|b| b.len() <= 1024 * 1024)
+            .and_then(|b| std::str::from_utf8(b).ok());
+        let next_text;
+        let target_text: &str = if append {
+            let mut combined = existing_text.unwrap_or("").to_string();
+            combined.push_str(&params.content);
+            next_text = combined;
+            &next_text
+        } else {
+            &params.content
+        };
+        let diff = unified_diff(
+            &params.path,
+            existing_text.unwrap_or(""),
+            target_text,
+            MAX_APPROVAL_DIFF_BYTES,
+        );
+        details["diff"] = serde_json::Value::String(diff);
+    }
 
     ensure_approved(
         approval,
         actor,
         ApprovalAction::WriteFile,
         resolved.display().to_string(),
-        serde_json::json!({
-            "path": resolved.display().to_string(),
-            "bytes": params.content.len(),
-            "overwrite": overwrite,
-            "append": append,
-            "diff": diff,
-        }),
+        details,
     )
     .await?;
-
-    let backup = capture_file_backup(&resolved).await.ok();
 
     if let Some(parent) = resolved.parent() {
         tokio::fs::create_dir_all(parent)
@@ -201,23 +212,29 @@ pub async fn edit_file_impl(
     } else {
         current.replacen(&params.target, &params.replacement, 1)
     };
-    let diff = unified_diff(&params.path, &current, &updated, MAX_APPROVAL_DIFF_BYTES);
+    let needs_diff = approval
+        .requires_diff_preview(&ApprovalAction::EditFile, false, false)
+        .await;
+    let mut details = serde_json::json!({
+        "path": resolved.display().to_string(),
+        "matches": matches,
+        "replace_all": replace_all,
+    });
+    if needs_diff {
+        let diff = unified_diff(&params.path, &current, &updated, MAX_APPROVAL_DIFF_BYTES);
+        details["diff"] = serde_json::Value::String(diff);
+    }
 
     ensure_approved(
         approval,
         actor,
         ApprovalAction::EditFile,
         resolved.display().to_string(),
-        serde_json::json!({
-            "path": resolved.display().to_string(),
-            "matches": matches,
-            "replace_all": replace_all,
-            "diff": diff,
-        }),
+        details,
     )
     .await?;
 
-    let backup = capture_file_backup(&resolved).await.ok();
+    let backup = backup_from_bytes(resolved.clone(), Some(current.into_bytes()));
     tokio::fs::write(&resolved, updated.as_bytes())
         .await
         .map_err(|e| format!("failed to write edited file: {e}"))?;
@@ -264,10 +281,21 @@ pub async fn delete_file_impl(
         ));
     }
 
-    let diff = if meta.is_file() {
-        read_optional_utf8(&resolved)
-            .await
-            .map(|text| unified_diff(&params.path, &text, "", MAX_APPROVAL_DIFF_BYTES))
+    let backup = if meta.is_file() {
+        capture_file_backup(&resolved).await.ok()
+    } else {
+        None
+    };
+    let needs_diff = approval
+        .requires_diff_preview(&ApprovalAction::DeleteFile, false, true)
+        .await;
+    let diff = if needs_diff {
+        backup
+            .as_ref()
+            .and_then(|b| b.previous.as_deref())
+            .filter(|b| b.len() <= 1024 * 1024)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(|text| unified_diff(&params.path, text, "", MAX_APPROVAL_DIFF_BYTES))
     } else {
         None
     };
@@ -289,12 +317,6 @@ pub async fn delete_file_impl(
         details,
     )
     .await?;
-
-    let backup = if meta.is_file() {
-        capture_file_backup(&resolved).await.ok()
-    } else {
-        None
-    };
 
     if meta.is_dir() {
         tokio::fs::remove_dir_all(&resolved)
@@ -347,23 +369,42 @@ pub async fn move_file_impl(
         ));
     }
 
+    let mut backups = Vec::new();
+    if src.is_file()
+        && let Ok(src_bak) = capture_file_backup(&src).await
+        && let Ok(dst_bak) = capture_file_backup(&dst).await
+    {
+        backups.push(src_bak);
+        backups.push(dst_bak);
+    }
+
     let mut details = serde_json::json!({
         "from": src.display().to_string(),
         "to": dst.display().to_string(),
         "overwrite": overwrite,
     });
-    if dst.exists()
-        && src.is_file()
-        && dst.is_file()
-        && let (Some(old_dst), Some(new_src)) = (
-            read_optional_utf8(&dst).await,
-            read_optional_utf8(&src).await,
+    let needs_diff = approval
+        .requires_diff_preview(&ApprovalAction::MoveFile, overwrite, false)
+        .await;
+    if needs_diff
+        && backups.len() == 2
+        && let (Some(new_src), Some(old_dst)) = (
+            backups[0]
+                .previous
+                .as_deref()
+                .filter(|b| b.len() <= 1024 * 1024)
+                .and_then(|b| std::str::from_utf8(b).ok()),
+            backups[1]
+                .previous
+                .as_deref()
+                .filter(|b| b.len() <= 1024 * 1024)
+                .and_then(|b| std::str::from_utf8(b).ok()),
         )
     {
         details["diff"] = serde_json::Value::String(unified_diff(
             &params.to,
-            &old_dst,
-            &new_src,
+            old_dst,
+            new_src,
             MAX_APPROVAL_DIFF_BYTES,
         ));
     }
@@ -376,15 +417,6 @@ pub async fn move_file_impl(
         details,
     )
     .await?;
-
-    let mut backups = Vec::new();
-    if src.is_file()
-        && let Ok(src_bak) = capture_file_backup(&src).await
-        && let Ok(dst_bak) = capture_file_backup(&dst).await
-    {
-        backups.push(src_bak);
-        backups.push(dst_bak);
-    }
 
     if let Some(parent) = dst.parent() {
         tokio::fs::create_dir_all(parent)
@@ -416,14 +448,6 @@ pub async fn move_file_impl(
         message: format!("Moved {} to {}", src.display(), dst.display()),
         rollback_id,
     })
-}
-
-async fn read_optional_utf8(path: &Path) -> Option<String> {
-    let meta = tokio::fs::metadata(path).await.ok()?;
-    if !meta.is_file() || meta.len() > 1024 * 1024 {
-        return None;
-    }
-    tokio::fs::read_to_string(path).await.ok()
 }
 
 fn is_workspace_root(sandbox: &WorkspaceSandbox, path: &Path) -> bool {

@@ -14,7 +14,19 @@ use crate::sandbox::WorkspaceSandbox;
 use crate::storage::{RedbStore, StoredBackupEntry, StoredRollbackSnapshot};
 
 const DEFAULT_SNAPSHOT_CAPACITY: usize = 100;
-const MAX_BACKUP_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum size in bytes of a single file captured in a rollback snapshot.
+pub const MAX_BACKUP_FILE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Build a [`FileBackup`] from already-read bytes without re-reading disk, enforcing the size cap.
+pub fn backup_from_bytes(path: PathBuf, previous: Option<Vec<u8>>) -> Option<FileBackup> {
+    if previous
+        .as_ref()
+        .is_some_and(|bytes| bytes.len() > MAX_BACKUP_FILE_BYTES)
+    {
+        return None;
+    }
+    Some(FileBackup { path, previous })
+}
 
 /// Captured pre-mutation state of a single file path.
 #[derive(Debug, Clone)]

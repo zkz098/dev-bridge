@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { api, type AppConfig, type ApprovalMode, type ShellIsolationMode } from "../api";
 import { t } from "../i18n";
 
@@ -38,9 +38,7 @@ export function ConfigTab(props: Props) {
   const [saving, setSaving] = createSignal(false);
   const [banner, setBanner] = createSignal<{ kind: "success" | "error"; text: string } | null>(null);
 
-  createEffect(() => {
-    const cfg = props.config;
-    if (!cfg) return;
+  const syncFromConfig = (cfg: AppConfig) => {
     setWorkspaces(arrayToLines(cfg.workspaces));
     setAllowedHosts(arrayToLines(cfg.allowed_hosts));
     setMode(cfg.approval.mode);
@@ -59,6 +57,51 @@ export function ConfigTab(props: Props) {
     setMaxRuntime(cfg.shell.max_runtime_secs);
     setCompletedTtl(cfg.shell.completed_task_ttl_secs);
     setScrubPrefixes(arrayToLines(cfg.shell.scrub_env_prefixes));
+  };
+
+  const isDirty = createMemo(() => {
+    const cfg = props.config;
+    if (!cfg) return false;
+    return (
+      workspaces() !== arrayToLines(cfg.workspaces) ||
+      allowedHosts() !== arrayToLines(cfg.allowed_hosts) ||
+      mode() !== cfg.approval.mode ||
+      readOnly() !== cfg.approval.read_only ||
+      Number(timeoutSecs()) !== cfg.approval.timeout_secs ||
+      shellAllow() !== arrayToLines(cfg.approval.shell_allow_prefixes) ||
+      shellDeny() !== arrayToLines(cfg.approval.shell_deny_prefixes) ||
+      denyGlobs() !== arrayToLines(cfg.sandbox.deny_globs) ||
+      allowGlobs() !== arrayToLines(cfg.sandbox.allow_globs) ||
+      isolation() !== cfg.shell.isolation ||
+      isolationFailClosed() !== cfg.shell.isolation_fail_closed ||
+      Number(defaultWait()) !== cfg.shell.default_wait_secs ||
+      Number(maxWait()) !== cfg.shell.max_wait_secs ||
+      Number(maxOutput()) !== cfg.shell.default_max_output_bytes ||
+      Number(maxTasks()) !== cfg.shell.max_tasks ||
+      Number(maxRuntime()) !== cfg.shell.max_runtime_secs ||
+      Number(completedTtl()) !== cfg.shell.completed_task_ttl_secs ||
+      scrubPrefixes() !== arrayToLines(cfg.shell.scrub_env_prefixes)
+    );
+  });
+
+  let initialized = false;
+  createEffect(() => {
+    const cfg = props.config;
+    if (!cfg) return;
+    if (!initialized || !isDirty()) {
+      syncFromConfig(cfg);
+      initialized = true;
+    }
+  });
+
+  createEffect(() => {
+    if (!isDirty()) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    onCleanup(() => window.removeEventListener("beforeunload", onBeforeUnload));
   });
 
   const save = async (e: Event) => {
@@ -384,11 +427,34 @@ export function ConfigTab(props: Props) {
           </label>
         </div>
 
-        <div class="flex items-center justify-end pt-2 border-t border-[var(--v-border)]">
-          <button class="v-btn-primary" type="submit" disabled={saving()}>
-            <span class="i-ri-check-line text-sm" />
-            <span>{saving() ? t("config.applying") : t("config.applyHotReload")}</span>
-          </button>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--v-border)]">
+          <div>
+            <Show when={isDirty()}>
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                <span>{t("config.unsavedChanges")}</span>
+              </span>
+            </Show>
+          </div>
+          <div class="flex items-center gap-2">
+            <Show when={isDirty() && props.config}>
+              {(cfg) => (
+                <button
+                  type="button"
+                  class="v-btn"
+                  disabled={saving()}
+                  onClick={() => syncFromConfig(cfg())}
+                >
+                  <span class="i-ri-arrow-go-back-line text-xs" />
+                  <span>{t("config.resetChanges")}</span>
+                </button>
+              )}
+            </Show>
+            <button class="v-btn-primary" type="submit" disabled={saving()}>
+              <span class="i-ri-check-line text-sm" />
+              <span>{saving() ? t("config.applying") : t("config.applyHotReload")}</span>
+            </button>
+          </div>
         </div>
       </section>
     </form>

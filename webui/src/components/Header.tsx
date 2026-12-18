@@ -4,6 +4,8 @@ import { t, toggleLocale } from "../i18n";
 import { theme, toggleTheme } from "../theme";
 import { NAV_ITEMS, type TabKey } from "./nav";
 
+export type NotifyState = "enabled" | "muted" | "denied" | "unsupported";
+
 interface HeaderProps {
   tab: TabKey;
   onSelectTab: (tab: TabKey) => void;
@@ -16,6 +18,8 @@ interface HeaderProps {
   readOnly?: boolean;
   hasConfig: boolean;
   onToggleReadOnly: () => void;
+  notifyState: NotifyState;
+  onToggleNotify: () => void;
 }
 
 export function Header(props: HeaderProps) {
@@ -166,6 +170,36 @@ export function Header(props: HeaderProps) {
                 </span>
               </span>
             )}
+          </Show>
+
+          <Show when={props.notifyState !== "unsupported"}>
+            <button
+              type="button"
+              onClick={props.onToggleNotify}
+              aria-label={t("header.notifyAria")}
+              title={
+                props.notifyState === "enabled"
+                  ? t("header.notifyEnabledTitle")
+                  : props.notifyState === "denied"
+                    ? t("header.notifyDeniedTitle")
+                    : t("header.notifyEnableTitle")
+              }
+              class={`h-8 w-8 rounded-lg border flex items-center justify-center cursor-pointer transition-all duration-150 active:scale-[0.95] ${
+                props.notifyState === "enabled"
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15"
+                  : props.notifyState === "denied"
+                    ? "border-[var(--v-border)] bg-[var(--v-subtle)] text-[var(--v-text-muted)] opacity-60"
+                    : "border-[var(--v-border)] bg-[var(--v-surface)] hover:bg-[var(--v-subtle)] hover:border-[var(--v-border-hover)] text-[var(--v-text-secondary)] hover:text-[var(--v-text)]"
+              }`}
+            >
+              <span
+                class={
+                  props.notifyState === "enabled"
+                    ? "i-ri-notification-3-fill text-sm"
+                    : "i-ri-notification-off-line text-sm"
+                }
+              />
+            </button>
           </Show>
 
           <button

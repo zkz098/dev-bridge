@@ -123,7 +123,8 @@ fn run_audit_writer(store: Arc<RedbStore>, capacity: usize, rx: mpsc::Receiver<A
                 batch.push(*entry);
                 let deadline = std::time::Instant::now() + coalesce;
                 while batch.len() < AUDIT_BATCH_MAX {
-                    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+                    let Some(remaining) =
+                        deadline.checked_duration_since(std::time::Instant::now())
                     else {
                         break;
                     };

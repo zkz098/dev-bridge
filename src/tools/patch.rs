@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::approval::{ApprovalAction, ApprovalGate};
 use crate::diff::MAX_APPROVAL_DIFF_BYTES;
-use crate::rollback::{RollbackStore, capture_file_backup};
+use crate::rollback::{FileBackup, RollbackStore, backup_from_bytes};
 use crate::sandbox::WorkspaceSandbox;
 
 use super::fs_write::{MutationOutput, ensure_approved};
@@ -59,11 +59,12 @@ pub async fn apply_patch_impl(
 
     // Dry-run every file patch in memory before approval or disk mutation.
     let mut plan = Vec::with_capacity(file_patches.len());
+    let mut backups = Vec::with_capacity(file_patches.len());
     let mut file_summaries = Vec::with_capacity(file_patches.len());
     let mut deletes_files = false;
 
     for fp in &file_patches {
-        let planned = plan_file_patch(sandbox, fp).await?;
+        let (planned, backup) = plan_file_patch(sandbox, fp).await?;
         match &planned {
             PlannedAction::Write { path, .. } => file_summaries.push(path.display().to_string()),
             PlannedAction::Delete { path } => {
@@ -72,32 +73,31 @@ pub async fn apply_patch_impl(
             }
         }
         plan.push(planned);
+        if let Some(bak) = backup {
+            backups.push(bak);
+        }
     }
 
-    let preview_diff = truncate_diff(&params.patch, MAX_APPROVAL_DIFF_BYTES);
     let summary = format!("{} file(s): {}", plan.len(), file_summaries.join(", "));
+    let needs_diff = approval
+        .requires_diff_preview(&ApprovalAction::ApplyPatch, false, deletes_files)
+        .await;
+    let mut details = serde_json::json!({
+        "files": file_summaries,
+        "deletes_files": deletes_files,
+    });
+    if needs_diff {
+        details["diff"] =
+            serde_json::Value::String(truncate_diff(&params.patch, MAX_APPROVAL_DIFF_BYTES));
+    }
     ensure_approved(
         approval,
         actor,
         ApprovalAction::ApplyPatch,
         summary.clone(),
-        serde_json::json!({
-            "files": file_summaries,
-            "deletes_files": deletes_files,
-            "diff": preview_diff,
-        }),
+        details,
     )
     .await?;
-
-    let mut backups = Vec::with_capacity(plan.len());
-    for action in &plan {
-        let target = match action {
-            PlannedAction::Write { path, .. } | PlannedAction::Delete { path } => path,
-        };
-        if let Ok(bak) = capture_file_backup(target).await {
-            backups.push(bak);
-        }
-    }
 
     for action in &plan {
         match action {
@@ -131,7 +131,7 @@ pub async fn apply_patch_impl(
 async fn plan_file_patch(
     sandbox: &WorkspaceSandbox,
     fp: &FilePatch,
-) -> Result<PlannedAction, String> {
+) -> Result<(PlannedAction, Option<FileBackup>), String> {
     match (&fp.old_path, &fp.new_path) {
         (Some(old_p), None) => {
             let resolved = sandbox.resolve_existing(old_p).map_err(|e| e.to_string())?;
@@ -139,17 +139,22 @@ async fn plan_file_patch(
                 .await
                 .map_err(|e| format!("failed to read `{}`: {e}", resolved.display()))?;
             let _ = apply_hunks(&current, &fp.hunks, old_p)?;
-            Ok(PlannedAction::Delete { path: resolved })
+            let backup = backup_from_bytes(resolved.clone(), Some(current.into_bytes()));
+            Ok((PlannedAction::Delete { path: resolved }, backup))
         }
         (None, Some(new_p)) => {
             let resolved = sandbox
                 .resolve_for_write(new_p)
                 .map_err(|e| e.to_string())?;
             let content = apply_hunks("", &fp.hunks, new_p)?;
-            Ok(PlannedAction::Write {
-                path: resolved,
-                content,
-            })
+            let backup = backup_from_bytes(resolved.clone(), None);
+            Ok((
+                PlannedAction::Write {
+                    path: resolved,
+                    content,
+                },
+                backup,
+            ))
         }
         (Some(_), Some(new_p)) => {
             let resolved = sandbox.resolve_existing(new_p).map_err(|e| e.to_string())?;
@@ -157,10 +162,14 @@ async fn plan_file_patch(
                 .await
                 .map_err(|e| format!("failed to read `{}`: {e}", resolved.display()))?;
             let content = apply_hunks(&current, &fp.hunks, new_p)?;
-            Ok(PlannedAction::Write {
-                path: resolved,
-                content,
-            })
+            let backup = backup_from_bytes(resolved.clone(), Some(current.into_bytes()));
+            Ok((
+                PlannedAction::Write {
+                    path: resolved,
+                    content,
+                },
+                backup,
+            ))
         }
         (None, None) => Err("invalid patch entry: both --- and +++ are /dev/null".to_string()),
     }

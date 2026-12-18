@@ -41,6 +41,17 @@ pub enum ApprovalDecision {
 pub trait ApprovalGate: Send + Sync {
     /// Evaluate whether the requested action should proceed.
     async fn check(&self, req: ApprovalRequest) -> ApprovalDecision;
+
+    /// Fast pre-check indicating whether a human approval prompt (and thus a diff preview)
+    /// is likely required for this file mutation.
+    async fn requires_diff_preview(
+        &self,
+        _action: &ApprovalAction,
+        _overwrite: bool,
+        _deletes_files: bool,
+    ) -> bool {
+        false
+    }
 }
 
 /// Phase 1 default gate that logs and approves all sandboxed requests.

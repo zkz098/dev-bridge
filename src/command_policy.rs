@@ -1,12 +1,46 @@
 //! AST-based shell command analysis and structured rule evaluation powered by `tree-sitter-bash`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use regex::Regex;
 use serde::Serialize;
 use tree_sitter::{Node, Parser};
 
 use crate::config::{ApprovalConfig, ShellRule, ShellRuleEffect};
+
+const REGEX_CACHE_CAPACITY: usize = 128;
+
+thread_local! {
+    static BASH_PARSER: RefCell<Option<Parser>> = RefCell::new({
+        let mut parser = Parser::new();
+        let language = tree_sitter_bash::LANGUAGE.into();
+        parser.set_language(&language).ok().map(|()| parser)
+    });
+}
+
+fn compiled_regex_cache() -> &'static Mutex<HashMap<String, Option<Regex>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_or_compile_regex(pattern: &str) -> Option<Regex> {
+    if let Ok(guard) = compiled_regex_cache().lock()
+        && let Some(cached) = guard.get(pattern)
+    {
+        return cached.clone();
+    }
+    let compiled = Regex::new(pattern).ok();
+    if let Ok(mut guard) = compiled_regex_cache().lock() {
+        if guard.len() >= REGEX_CACHE_CAPACITY && !guard.contains_key(pattern) {
+            guard.clear();
+        }
+        guard.insert(pattern.to_string(), compiled.clone());
+    }
+    compiled
+}
 
 /// A single extracted simple command within a shell pipeline or command list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -62,17 +96,12 @@ pub fn analyze_shell_command(input: &str) -> ParsedCommandAnalysis {
         };
     }
 
-    let mut parser = Parser::new();
-    let language = tree_sitter_bash::LANGUAGE.into();
-    if parser.set_language(&language).is_err() {
-        return ParsedCommandAnalysis {
-            commands: Vec::new(),
-            parse_error: true,
-            has_risky_construct: false,
-        };
-    }
-
-    let Some(tree) = parser.parse(trimmed, None) else {
+    let tree = BASH_PARSER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let parser = slot.as_mut()?;
+        parser.parse(trimmed, None)
+    });
+    let Some(tree) = tree else {
         return ParsedCommandAnalysis {
             commands: Vec::new(),
             parse_error: true,
@@ -226,8 +255,22 @@ pub fn evaluate_shell_policy(cmd: &str, cfg: &ApprovalConfig) -> CommandPolicyOu
             "command blocked by shell_deny_prefixes policy".to_string(),
         );
     }
-
     let analysis = analyze_shell_command(trimmed);
+    evaluate_shell_policy_with_analysis(trimmed, &analysis, cfg)
+}
+
+/// Evaluate a shell command using a pre-parsed [`ParsedCommandAnalysis`] to avoid redundant parsing.
+pub fn evaluate_shell_policy_with_analysis(
+    trimmed: &str,
+    analysis: &ParsedCommandAnalysis,
+    cfg: &ApprovalConfig,
+) -> CommandPolicyOutcome {
+    if matches_any_prefix_or_phrase(trimmed, &cfg.shell_deny_prefixes) {
+        return CommandPolicyOutcome::Deny(
+            "command blocked by shell_deny_prefixes policy".to_string(),
+        );
+    }
+
     for simple in &analysis.commands {
         if matches_any_prefix_or_phrase(&simple.raw, &cfg.shell_deny_prefixes)
             || matches_any_prefix_or_phrase(&simple.normalized(), &cfg.shell_deny_prefixes)
@@ -269,7 +312,17 @@ pub fn matches_session_command_prefix(cmd: &str, prefix: &str, allow_metachars: 
         return false;
     }
     let analysis = analyze_shell_command(cmd);
-    if analysis.parse_error || analysis.commands.is_empty() {
+    matches_session_command_prefix_with_analysis(&analysis, p, allow_metachars)
+}
+
+/// Check whether a pre-parsed command matches a session command-prefix rule safely.
+pub fn matches_session_command_prefix_with_analysis(
+    analysis: &ParsedCommandAnalysis,
+    prefix: &str,
+    allow_metachars: bool,
+) -> bool {
+    let p = prefix.trim();
+    if p.is_empty() || analysis.parse_error || analysis.commands.is_empty() {
         return false;
     }
     if analysis.has_risky_construct && !allow_metachars {
@@ -297,7 +350,7 @@ fn matches_rule_effect(
     target_effect: ShellRuleEffect,
 ) -> bool {
     let base = program_basename(&simple.program);
-    let args = simple.joined_args();
+    let mut joined_args: Option<String> = None;
     rules.iter().any(|rule| {
         if rule.effect != target_effect {
             return false;
@@ -307,7 +360,10 @@ fn matches_rule_effect(
             return false;
         }
         match rule.args_regex.as_deref() {
-            Some(pattern) => Regex::new(pattern).is_ok_and(|re| re.is_match(&args)),
+            Some(pattern) => {
+                let args = joined_args.get_or_insert_with(|| simple.joined_args());
+                get_or_compile_regex(pattern).is_some_and(|re| re.is_match(args))
+            }
             None => true,
         }
     })

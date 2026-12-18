@@ -144,8 +144,8 @@ async fn build_debug_task(
         .get_status(task_id)
         .await
         .map_err(|e| ErrorData::invalid_params(e.to_string(), None))?;
-    let snap_json = serde_json::to_string(&snap)
-        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+    let snap_json =
+        serde_json::to_string(&snap).map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
 
     let body = format!(
         "Analyze the shell task below, identify why it failed or stalled, and propose a minimal fix.\n\n\

@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::approval::{ApprovalAction, ApprovalDecision, ApprovalGate, ApprovalRequest};
 use crate::command_policy::{
-    CommandPolicyOutcome, analyze_shell_command, evaluate_shell_policy,
-    matches_session_command_prefix,
+    CommandPolicyOutcome, ParsedCommandAnalysis, analyze_shell_command,
+    evaluate_shell_policy_with_analysis, matches_session_command_prefix_with_analysis,
 };
 use crate::config::{AppConfig, ApprovalConfig, ApprovalMode};
 
@@ -113,6 +113,11 @@ impl InteractiveApprovalGate {
         self.events.subscribe()
     }
 
+    /// Return the number of currently pending approval requests without cloning views.
+    pub async fn pending_count(&self) -> usize {
+        self.pending.lock().await.len()
+    }
+
     /// List currently pending approval requests sorted oldest-first.
     pub async fn list_pending(&self) -> Vec<PendingApprovalView> {
         let guard = self.pending.lock().await;
@@ -197,6 +202,7 @@ impl InteractiveApprovalGate {
         &self,
         cfg: &ApprovalConfig,
         req: &ApprovalRequest,
+        shell_analysis: Option<&ParsedCommandAnalysis>,
     ) -> Option<ApprovalDecision> {
         if cfg.read_only {
             return Some(ApprovalDecision::Denied(
@@ -204,8 +210,8 @@ impl InteractiveApprovalGate {
             ));
         }
 
-        if req.action == ApprovalAction::RunCommand {
-            match evaluate_shell_policy(req.summary.trim(), cfg) {
+        if let Some(analysis) = shell_analysis {
+            match evaluate_shell_policy_with_analysis(req.summary.trim(), analysis, cfg) {
                 CommandPolicyOutcome::Deny(reason) => {
                     return Some(ApprovalDecision::Denied(reason));
                 }
@@ -215,7 +221,7 @@ impl InteractiveApprovalGate {
         }
 
         if self
-            .matches_session_rule(req, cfg.allow_shell_metachars_auto_approve)
+            .matches_session_rule(req, shell_analysis, cfg.allow_shell_metachars_auto_approve)
             .await
         {
             return Some(ApprovalDecision::Approved);
@@ -228,23 +234,55 @@ impl InteractiveApprovalGate {
         None
     }
 
-    async fn matches_session_rule(&self, req: &ApprovalRequest, allow_metachars: bool) -> bool {
+    async fn matches_session_rule(
+        &self,
+        req: &ApprovalRequest,
+        shell_analysis: Option<&ParsedCommandAnalysis>,
+        allow_metachars: bool,
+    ) -> bool {
         let rules = self.session_rules.read().await;
         rules.iter().any(|rule| match rule {
             SessionRule::Action(action) => *action == req.action,
-            SessionRule::CommandPrefix(prefix) => {
-                req.action == ApprovalAction::RunCommand
-                    && matches_session_command_prefix(req.summary.trim(), prefix, allow_metachars)
-            }
+            SessionRule::CommandPrefix(prefix) => shell_analysis.is_some_and(|analysis| {
+                matches_session_command_prefix_with_analysis(analysis, prefix, allow_metachars)
+            }),
         })
     }
 }
 
 #[async_trait]
 impl ApprovalGate for InteractiveApprovalGate {
+    async fn requires_diff_preview(
+        &self,
+        action: &ApprovalAction,
+        overwrite: bool,
+        deletes_files: bool,
+    ) -> bool {
+        let (read_only, mode) = {
+            let cfg = self.config.read().await;
+            (cfg.approval.read_only, cfg.approval.mode)
+        };
+        if read_only || !action_requires_human_approval(mode, action, overwrite, deletes_files) {
+            return false;
+        }
+        let rules = self.session_rules.read().await;
+        !rules
+            .iter()
+            .any(|rule| matches!(rule, SessionRule::Action(a) if a == action))
+    }
+
     async fn check(&self, mut req: ApprovalRequest) -> ApprovalDecision {
         let approval_cfg = self.config.read().await.approval.clone();
-        if let Some(decision) = self.evaluate_fast_path(&approval_cfg, &req).await {
+        let shell_analysis = if req.action == ApprovalAction::RunCommand && !approval_cfg.read_only
+        {
+            Some(analyze_shell_command(req.summary.trim()))
+        } else {
+            None
+        };
+        if let Some(decision) = self
+            .evaluate_fast_path(&approval_cfg, &req, shell_analysis.as_ref())
+            .await
+        {
             info!(
                 actor = %req.actor,
                 action = ?req.action,
@@ -255,8 +293,8 @@ impl ApprovalGate for InteractiveApprovalGate {
             return decision;
         }
 
-        if req.action == ApprovalAction::RunCommand {
-            enrich_run_command_details(&mut req);
+        if let Some(analysis) = &shell_analysis {
+            enrich_run_command_details(&mut req, analysis);
         }
 
         let timeout_secs = approval_cfg.timeout_secs.clamp(5, 90);
@@ -300,31 +338,41 @@ impl ApprovalGate for InteractiveApprovalGate {
 }
 
 fn requires_human_approval(mode: ApprovalMode, req: &ApprovalRequest) -> bool {
+    let overwrite = req
+        .details
+        .get("overwrite")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let deletes_files = req
+        .details
+        .get("deletes_files")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    action_requires_human_approval(mode, &req.action, overwrite, deletes_files)
+}
+
+fn action_requires_human_approval(
+    mode: ApprovalMode,
+    action: &ApprovalAction,
+    overwrite: bool,
+    deletes_files: bool,
+) -> bool {
     match mode {
         ApprovalMode::AutoApprove => false,
-        ApprovalMode::ShellAndOverwrite => match req.action {
+        ApprovalMode::ShellAndOverwrite => match action {
             ApprovalAction::RunCommand
             | ApprovalAction::KillCommand
             | ApprovalAction::DeleteFile
             | ApprovalAction::GitMutate => true,
-            ApprovalAction::WriteFile | ApprovalAction::MoveFile => req
-                .details
-                .get("overwrite")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            ApprovalAction::ApplyPatch => req
-                .details
-                .get("deletes_files")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            ApprovalAction::WriteFile | ApprovalAction::MoveFile => overwrite,
+            ApprovalAction::ApplyPatch => deletes_files,
             ApprovalAction::EditFile => false,
         },
         ApprovalMode::AllMutations => true,
     }
 }
 
-fn enrich_run_command_details(req: &mut ApprovalRequest) {
-    let analysis = analyze_shell_command(req.summary.trim());
+fn enrich_run_command_details(req: &mut ApprovalRequest, analysis: &ParsedCommandAnalysis) {
     if let Some(obj) = req.details.as_object_mut() {
         obj.insert(
             "parsed_commands".to_string(),

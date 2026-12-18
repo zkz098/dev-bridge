@@ -2,6 +2,11 @@ export const en = {
   // Common
   "common.refresh": "Refresh",
   "common.close": "Close",
+  "common.copy": "Copy",
+  "common.copied": "Copied",
+  "common.clear": "Clear",
+  "common.export": "Export",
+  "common.reset": "Reset",
   "common.authCfAccess": "CF Access",
   "common.authLocal": "Local",
 
@@ -32,6 +37,10 @@ export const en = {
   "header.toggleLangAria": "Switch language",
   "header.switchLangTitle": "Switch to Chinese (中文)",
   "header.langButtonLabel": "中文",
+  "header.notifyAria": "Toggle approval notifications",
+  "header.notifyEnableTitle": "Enable desktop notifications for pending approvals",
+  "header.notifyEnabledTitle": "Desktop notifications enabled (click to mute)",
+  "header.notifyDeniedTitle": "Desktop notifications blocked by browser settings",
 
   // Approvals Tab
   "approvals.kpiPending": "Pending Approvals",
@@ -60,6 +69,8 @@ export const en = {
   "approvals.clearAll": "Clear All",
   "approvals.noSessionRules": "No temporary session rules active.",
   "approvals.removeRuleAria": "Remove session rule",
+  "approvals.shortcutsHint": "Shortcuts (top item): A approve once · S session · D deny",
+  "approvals.notifyTitle": "dev-bridge: Approval Required",
 
   // Config Tab
   "config.sectionRuntime": "Runtime & Security Configuration",
@@ -96,6 +107,8 @@ export const en = {
   "config.allowGlobs": "Allow Exemptions (one per line)",
   "config.applying": "Applying...",
   "config.applyHotReload": "Apply & Hot-Reload",
+  "config.unsavedChanges": "Unsaved changes",
+  "config.resetChanges": "Discard Changes",
 
   // Tunnel Tab
   "tunnel.title": "Managed Cloudflare Tunnel",

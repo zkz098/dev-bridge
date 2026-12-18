@@ -139,6 +139,21 @@ impl TaskManager {
         *self.config.write().await = config;
     }
 
+    /// Count currently running tasks without cloning stdout/stderr buffers.
+    pub async fn running_task_count(&self) -> usize {
+        let records: Vec<Arc<Mutex<TaskRecord>>> = {
+            let guard = self.tasks.lock().await;
+            guard.values().cloned().collect()
+        };
+        let mut count = 0usize;
+        for rec in records {
+            if rec.lock().await.status == TaskStatus::Running {
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Return snapshots of all tracked tasks (for WebUI inspection), pruning expired ones first.
     pub async fn list_tasks(&self) -> Vec<TaskSnapshot> {
         let ttl_secs = self.config.read().await.completed_task_ttl_secs;

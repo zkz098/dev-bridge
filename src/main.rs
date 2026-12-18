@@ -11,6 +11,7 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
@@ -70,6 +71,9 @@ enum Commands {
         #[arg(long)]
         pins_file: Option<PathBuf>,
     },
+    /// Validate configuration and check local environment readiness (alias: doctor).
+    #[command(visible_alias = "doctor")]
+    Check,
 }
 
 /// CLI arguments for `dev-bridge`.
@@ -81,7 +85,7 @@ struct Cli {
     command: Option<Commands>,
 
     /// Optional path to a TOML configuration file.
-    #[arg(long, env = "DEV_BRIDGE_CONFIG")]
+    #[arg(long, env = "DEV_BRIDGE_CONFIG", global = true)]
     config: Option<PathBuf>,
 
     /// Bind address (default from config or 127.0.0.1:8787).
@@ -105,7 +109,7 @@ struct Cli {
     allowed_hosts: Vec<String>,
 
     /// Disable Cloudflare Access JWT verification (local testing ONLY).
-    #[arg(long)]
+    #[arg(long, global = true)]
     no_auth: bool,
 
     /// Cloudflare Access team domain (e.g. myteam.cloudflareaccess.com).
@@ -172,6 +176,9 @@ async fn main() -> Result<()> {
         }) => {
             return run_cli_update(&cli, *check, manifest_url.as_deref(), pins_file.as_deref())
                 .await;
+        }
+        Some(Commands::Check) => {
+            return run_cli_check(&cli);
         }
         None => {}
     }
@@ -279,9 +286,9 @@ fn build_router(
     // Dynamic Host validation is enforced globally via `host_check_middleware` so WebUI updates take effect live.
     mcp_cfg = mcp_cfg.disable_allowed_hosts();
 
-    let mcp_state = state.clone();
+    let mcp_server = DevBridgeServer::new(state.clone());
     let mcp_service = StreamableHttpService::new(
-        move || Ok(DevBridgeServer::new(mcp_state.clone())),
+        move || Ok(mcp_server.clone()),
         LocalSessionManager::default().into(),
         mcp_cfg,
     );
@@ -309,6 +316,7 @@ fn build_router(
             state.config,
             host_check_middleware,
         ))
+        .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
 }
 
@@ -372,4 +380,158 @@ async fn run_cli_update(
         }
     }
     Ok(())
+}
+
+fn run_cli_check(cli: &Cli) -> Result<()> {
+    let mut errors = 0usize;
+    let mut warnings = 0usize;
+
+    println!(
+        "dev-bridge v{} environment check",
+        env!("CARGO_PKG_VERSION")
+    );
+    let cfg = match load_and_merge_config(cli) {
+        Ok(c) => {
+            println!(
+                "  [OK]   Config loaded ({})",
+                cli.config.as_ref().map_or_else(
+                    || "defaults / env / CLI".to_string(),
+                    |p| p.display().to_string()
+                )
+            );
+            c
+        }
+        Err(err) => {
+            println!("  [FAIL] Config load failed: {err}");
+            anyhow::bail!("configuration check failed");
+        }
+    };
+
+    if let Err(err) = cfg.validate() {
+        println!("  [FAIL] Config validation: {err}");
+        errors += 1;
+    } else {
+        println!(
+            "  [OK]   Config valid (bind={}, auth={}, mode={:?}, isolation={:?})",
+            cfg.bind_addr, cfg.auth.enabled, cfg.approval.mode, cfg.shell.isolation
+        );
+    }
+
+    check_workspaces(&cfg, &mut errors);
+    check_external_tools(&cfg, &mut errors, &mut warnings);
+    check_storage_and_tunnel(&cfg, cli.config.as_deref(), &mut warnings);
+
+    println!("Summary: {errors} error(s), {warnings} warning(s).");
+    if errors > 0 {
+        anyhow::bail!("dev-bridge check found {errors} error(s)");
+    }
+    Ok(())
+}
+
+fn check_workspaces(cfg: &AppConfig, errors: &mut usize) {
+    if cfg.workspaces.is_empty() {
+        println!("  [FAIL] No workspace roots configured");
+        *errors += 1;
+        return;
+    }
+    for ws in &cfg.workspaces {
+        if ws.is_dir() {
+            println!("  [OK]   Workspace: {}", ws.display());
+        } else {
+            println!(
+                "  [FAIL] Workspace missing or not a directory: {}",
+                ws.display()
+            );
+            *errors += 1;
+        }
+    }
+}
+
+fn check_external_tools(cfg: &AppConfig, errors: &mut usize, warnings: &mut usize) {
+    if command_available("git", &["--version"]) {
+        println!("  [OK]   git available");
+    } else {
+        println!("  [WARN] git not found in PATH (git_* tools will fail)");
+        *warnings += 1;
+    }
+
+    if matches!(
+        cfg.shell.isolation,
+        dev_bridge::config::ShellIsolationMode::Bwrap
+    ) {
+        if command_available(&cfg.shell.bwrap_bin, &["--version"]) {
+            println!("  [OK]   bwrap available ({})", cfg.shell.bwrap_bin);
+        } else if cfg.shell.isolation_fail_closed {
+            println!(
+                "  [FAIL] bwrap not found ({}) while isolation_fail_closed=true",
+                cfg.shell.bwrap_bin
+            );
+            *errors += 1;
+        } else {
+            println!(
+                "  [WARN] bwrap not found ({}); commands will fall back to unisolated sh",
+                cfg.shell.bwrap_bin
+            );
+            *warnings += 1;
+        }
+    }
+
+    if cfg.tunnel.enabled {
+        if command_available(&cfg.tunnel.cloudflared_bin, &["--version"]) {
+            println!(
+                "  [OK]   cloudflared available ({})",
+                cfg.tunnel.cloudflared_bin
+            );
+        } else {
+            println!(
+                "  [FAIL] cloudflared not found ({}) while tunnel.enabled=true",
+                cfg.tunnel.cloudflared_bin
+            );
+            *errors += 1;
+        }
+    }
+}
+
+fn check_storage_and_tunnel(
+    cfg: &AppConfig,
+    config_path: Option<&std::path::Path>,
+    warnings: &mut usize,
+) {
+    if cfg.tunnel.enabled
+        && cfg
+            .tunnel
+            .token
+            .as_deref()
+            .is_none_or(|t| t.trim().is_empty())
+    {
+        println!("  [WARN] tunnel.enabled=true but no tunnel token is configured");
+        *warnings += 1;
+    }
+    if cfg.storage.enabled {
+        let resolved = cfg
+            .storage
+            .path
+            .clone()
+            .or_else(|| config_path.map(|p| p.with_extension("redb")));
+        if let Some(path) = resolved {
+            println!("  [OK]   Persistent storage path: {}", path.display());
+        } else {
+            println!(
+                "  [WARN] Persistent storage enabled, but no --config or --storage-path given (running in-memory)"
+            );
+            *warnings += 1;
+        }
+    } else {
+        println!("  [WARN] Persistent storage disabled (in-memory audit/rollback only)");
+        *warnings += 1;
+    }
+}
+
+fn command_available(bin: &str, args: &[&str]) -> bool {
+    std::process::Command::new(bin)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }

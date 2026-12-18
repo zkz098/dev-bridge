@@ -10,13 +10,13 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 use crate::approval_queue::{ApprovalResolution, InteractiveApprovalGate};
 use crate::audit::AuditFilter;
 use crate::auth::AuthenticatedUser;
 use crate::config::AppConfig;
 use crate::state::{AppState, ConfigUpdate};
-use crate::task_manager::TaskStatus;
 use crate::tunnel::TunnelStateKind;
 
 /// Build the `/api/*` router for WebUI status, config, approvals, tasks, tunnel, audit, and SSE.
@@ -87,16 +87,10 @@ async fn get_status(
     let tunnel_state = state.tunnel.status().await.state;
     let cfg = state.config.read().await;
     let pending_approvals = match &state.approval_queue {
-        Some(q) => q.list_pending().await.len(),
+        Some(q) => q.pending_count().await,
         None => 0,
     };
-    let running_tasks = state
-        .tasks
-        .list_tasks()
-        .await
-        .into_iter()
-        .filter(|t| t.status == TaskStatus::Running)
-        .count();
+    let running_tasks = state.tasks.running_task_count().await;
 
     Json(StatusResponse {
         version: env!("CARGO_PKG_VERSION"),
@@ -383,7 +377,9 @@ async fn events_sse(
         Ok(event) => serde_json::to_string(&event)
             .ok()
             .map(|data| Ok(Event::default().event("approval").data(data))),
-        Err(_) => None,
+        Err(BroadcastStreamRecvError::Lagged(_)) => {
+            Some(Ok(Event::default().event("resync").data("{}")))
+        }
     });
 
     Sse::new(stream).keep_alive(
