@@ -10,7 +10,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::config::{AppConfig, AuthConfig};
 
@@ -66,10 +66,23 @@ struct CfClaims {
     exp: usize,
 }
 
+/// Minimum cooldown between failed background JWKS refresh attempts.
+const BG_REFRESH_COOLDOWN: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
 struct CachedJwks {
     keys: HashMap<String, DecodingKey>,
     fetched_at: Option<Instant>,
+    last_bg_attempt: Option<Instant>,
+}
+
+enum CacheLookup {
+    Fresh(DecodingKey),
+    Stale {
+        key: DecodingKey,
+        should_refresh: bool,
+    },
+    Miss,
 }
 
 /// Verifies `Cf-Access-Jwt-Assertion` tokens against Cloudflare Access JWKS.
@@ -127,6 +140,7 @@ impl CfAccessVerifier {
             cache: Arc::new(RwLock::new(CachedJwks {
                 keys: HashMap::new(),
                 fetched_at: None,
+                last_bg_attempt: None,
             })),
             refresh_lock: Arc::new(Mutex::new(())),
         })
@@ -137,7 +151,19 @@ impl CfAccessVerifier {
         self.enabled
     }
 
-    /// Verify a raw token string, refreshing JWKS cache on expiry or unknown `kid`.
+    /// Soft refresh threshold (80% of TTL) after which background pre-refresh is triggered.
+    fn refresh_after(&self) -> Duration {
+        let secs = (self.ttl.as_secs().saturating_mul(4)) / 5;
+        Duration::from_secs(secs.max(1))
+    }
+
+    /// Hard upper bound for serving stale cached keys while refreshing in the background.
+    fn stale_limit(&self) -> Duration {
+        self.ttl.saturating_mul(4)
+    }
+
+    /// Verify a raw token string, using stale-while-revalidate background JWKS refresh
+    /// and falling back to singleflight synchronous refresh on cold cache or unknown `kid`.
     pub async fn verify(&self, token: &str) -> Result<AuthenticatedUser, AuthError> {
         if !self.enabled {
             return Ok(AuthenticatedUser {
@@ -148,32 +174,93 @@ impl CfAccessVerifier {
         let header = decode_header(token).map_err(AuthError::InvalidHeader)?;
         let kid = header.kid.ok_or(AuthError::MissingKid)?;
 
-        if let Some(key) = self.cached_key(&kid).await {
-            return verify_token_with_key(token, &key, &self.issuer, &self.aud);
+        match self.lookup_cached_key(&kid).await {
+            CacheLookup::Fresh(key) => {
+                return verify_token_with_key(token, &key, &self.issuer, &self.aud);
+            }
+            CacheLookup::Stale {
+                key,
+                should_refresh,
+            } => {
+                if should_refresh {
+                    self.trigger_background_refresh();
+                }
+                return verify_token_with_key(token, &key, &self.issuer, &self.aud);
+            }
+            CacheLookup::Miss => {}
         }
 
         // Singleflight JWKS refresh: serialize concurrent cache misses and re-check cache first.
         {
             let _refresh_guard = self.refresh_lock.lock().await;
-            if let Some(key) = self.cached_key(&kid).await {
+            if let CacheLookup::Fresh(key) = self.lookup_cached_key(&kid).await {
                 return verify_token_with_key(token, &key, &self.issuer, &self.aud);
             }
             self.refresh_jwks().await?;
         }
-        let key = self
-            .cached_key(&kid)
-            .await
-            .ok_or_else(|| AuthError::UnknownKey(kid.clone()))?;
+        let key = {
+            let guard = self.cache.read().await;
+            guard
+                .keys
+                .get(&kid)
+                .cloned()
+                .ok_or_else(|| AuthError::UnknownKey(kid.clone()))?
+        };
         verify_token_with_key(token, &key, &self.issuer, &self.aud)
     }
 
-    async fn cached_key(&self, kid: &str) -> Option<DecodingKey> {
+    async fn lookup_cached_key(&self, kid: &str) -> CacheLookup {
         let guard = self.cache.read().await;
-        let fetched_at = guard.fetched_at?;
-        if fetched_at.elapsed() > self.ttl {
-            return None;
+        let Some(fetched_at) = guard.fetched_at else {
+            return CacheLookup::Miss;
+        };
+        let elapsed = fetched_at.elapsed();
+        if elapsed >= self.stale_limit() {
+            return CacheLookup::Miss;
         }
-        guard.keys.get(kid).cloned()
+        let Some(key) = guard.keys.get(kid).cloned() else {
+            return CacheLookup::Miss;
+        };
+        if elapsed < self.refresh_after() {
+            CacheLookup::Fresh(key)
+        } else {
+            let should_refresh = guard
+                .last_bg_attempt
+                .is_none_or(|t| t.elapsed() >= BG_REFRESH_COOLDOWN);
+            CacheLookup::Stale {
+                key,
+                should_refresh,
+            }
+        }
+    }
+
+    async fn is_cache_fresh(&self) -> bool {
+        let guard = self.cache.read().await;
+        guard
+            .fetched_at
+            .is_some_and(|t| t.elapsed() < self.refresh_after())
+    }
+
+    /// Spawn at most one background JWKS refresh task without blocking the current request.
+    fn trigger_background_refresh(&self) {
+        let Ok(guard) = Arc::clone(&self.refresh_lock).try_lock_owned() else {
+            return;
+        };
+        let verifier = self.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            if verifier.is_cache_fresh().await {
+                return;
+            }
+            {
+                let mut cache = verifier.cache.write().await;
+                cache.last_bg_attempt = Some(Instant::now());
+            }
+            match verifier.refresh_jwks().await {
+                Ok(()) => debug!("background Cloudflare JWKS refresh succeeded"),
+                Err(err) => warn!(error = %err, "background Cloudflare JWKS refresh failed"),
+            }
+        });
     }
 
     async fn refresh_jwks(&self) -> Result<(), AuthError> {
@@ -197,6 +284,7 @@ impl CfAccessVerifier {
         let mut guard = self.cache.write().await;
         guard.keys = keys;
         guard.fetched_at = Some(Instant::now());
+        guard.last_bg_attempt = None;
         Ok(())
     }
 }
@@ -407,6 +495,73 @@ mod tests {
                 "aud-123"
             ),
             Err(AuthError::InvalidToken(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn jwks_cache_lookup_handles_fresh_stale_cooldown_and_expiry() {
+        let (_enc, dec) = test_rsa_pair();
+        let cfg = AuthConfig {
+            enabled: true,
+            cf_team_domain: Some("team.cloudflareaccess.com".into()),
+            cf_aud: Some("aud-123".into()),
+            ui_cf_aud: None,
+            jwks_ttl_secs: 100,
+        };
+        let verifier = CfAccessVerifier::from_config(&cfg).expect("build verifier");
+
+        // Fresh hit (< 80s).
+        {
+            let mut guard = verifier.cache.write().await;
+            guard.keys.insert("kid-1".into(), dec.clone());
+            guard.fetched_at = Some(Instant::now() - Duration::from_secs(10));
+            guard.last_bg_attempt = None;
+        }
+        assert!(matches!(
+            verifier.lookup_cached_key("kid-1").await,
+            CacheLookup::Fresh(_)
+        ));
+        assert!(matches!(
+            verifier.lookup_cached_key("unknown-kid").await,
+            CacheLookup::Miss
+        ));
+
+        // Stale hit (>= 80s and < 400s) triggers refresh when no cooldown is active.
+        {
+            let mut guard = verifier.cache.write().await;
+            guard.fetched_at = Some(Instant::now() - Duration::from_secs(85));
+            guard.last_bg_attempt = None;
+        }
+        assert!(matches!(
+            verifier.lookup_cached_key("kid-1").await,
+            CacheLookup::Stale {
+                should_refresh: true,
+                ..
+            }
+        ));
+
+        // Recent background refresh attempt suppresses immediate re-trigger during cooldown.
+        {
+            let mut guard = verifier.cache.write().await;
+            guard.last_bg_attempt = Some(Instant::now());
+        }
+        assert!(matches!(
+            verifier.lookup_cached_key("kid-1").await,
+            CacheLookup::Stale {
+                should_refresh: false,
+                ..
+            }
+        ));
+
+        // Past stale_limit (>= 400s) forces synchronous miss.
+        {
+            let mut guard = verifier.cache.write().await;
+            guard.fetched_at = Some(Instant::now() - Duration::from_secs(405));
+            guard.last_bg_attempt = None;
+        }
+        assert!(matches!(
+            verifier.lookup_cached_key("kid-1").await,
+            CacheLookup::Miss
         ));
     }
 }

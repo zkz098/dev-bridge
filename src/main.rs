@@ -11,6 +11,7 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use tower_http::CompressionLevel;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
@@ -282,6 +283,7 @@ fn build_router(
 ) -> Router {
     let mut mcp_cfg = StreamableHttpServerConfig::default();
     mcp_cfg.legacy_session_mode = !config.stateless_mcp;
+    mcp_cfg.json_response = true;
     mcp_cfg.cancellation_token = ct;
     // Dynamic Host validation is enforced globally via `host_check_middleware` so WebUI updates take effect live.
     mcp_cfg = mcp_cfg.disable_allowed_hosts();
@@ -316,7 +318,7 @@ fn build_router(
             state.config,
             host_check_middleware,
         ))
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
         .layer(TraceLayer::new_for_http())
 }
 
